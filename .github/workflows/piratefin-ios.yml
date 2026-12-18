@@ -21,9 +21,14 @@ concurrency:
 jobs:
   build:
     name: "Build unsigned IPA"
-    # Override with a repository variable MAC_RUNNER if GitHub renames images.
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-26' }}
+    # xcode-27 = GitHub's Xcode 27 image (macOS 27, Apple Silicon). Override with repo variable MAC_RUNNER.
+    runs-on: ${{ vars.MAC_RUNNER || 'xcode-27' }}
     timeout-minutes: 60
+
+    env:
+      # Same as upstream: xcodebuild -showBuildSettings is slow on hosted runners.
+      FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: "120"
+      FASTLANE_XCODEBUILD_SETTINGS_RETRIES: "2"
 
     steps:
       - name: Checkout
@@ -33,7 +38,12 @@ jobs:
         run: |
           set -euo pipefail
           ls -d /Applications/Xcode*.app
-          xcode="$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -1)"
+          # Swiftfin needs Xcode 27; take the newest release build installed.
+          xcode="$(ls -d /Applications/Xcode_*.app | grep -iv beta | sort -V | tail -1)"
+          case "$xcode" in
+            *Xcode_2[7-9]*|*Xcode_[3-9]*) ;;
+            *) echo "::error::No Xcode 27+ on this runner (newest: $xcode). Set the MAC_RUNNER repository variable to a runner image with Xcode 27."; exit 1 ;;
+          esac
           echo "Using $xcode"
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
