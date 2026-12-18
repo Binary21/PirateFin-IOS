@@ -10,6 +10,11 @@ on:
       - 'Documentation/**'
       - '**.md'
   workflow_dispatch:
+    inputs:
+      check_only:
+        description: "Compile check only (Debug simulator build, no IPA; faster)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,7 +71,23 @@ jobs:
           key: spm-pf-${{ runner.os }}-${{ hashFiles('Swiftfin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: spm-pf-${{ runner.os }}-
 
+      - name: Compile check (Debug, simulator)
+        if: inputs.check_only
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Swiftfin.xcodeproj \
+            -scheme Swiftfin \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | grep -E "error:|warning: .*PirateFin|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
       - name: Build
+        if: ${{ !inputs.check_only }}
         run: bundle exec fastlane buildLane "scheme:Swiftfin"
 
       - name: Save Swift packages
@@ -81,6 +102,7 @@ jobs:
           key: ${{ steps.swift-packages.outputs.cache-primary-key }}
 
       - name: Package unsigned IPA
+        if: ${{ !inputs.check_only }}
         run: |
           set -euo pipefail
           mkdir -p fastlane/build/Payload
@@ -89,6 +111,7 @@ jobs:
           zip -qr -y "PirateFin-unsigned.ipa" Payload
 
       - name: Upload unsigned IPA
+        if: ${{ !inputs.check_only }}
         uses: actions/upload-artifact@v4
         with:
           name: PirateFin-unsigned-ipa

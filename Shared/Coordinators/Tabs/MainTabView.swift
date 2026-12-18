@@ -32,10 +32,11 @@ struct MainTabView: View {
 
     private static var defaultTabCoordinator: TabCoordinator {
         #if os(iOS)
-        // PirateFin: no media library tab. The Remote tab is added in the remote phase.
+        // PirateFin: Home (Movies / Shows / Anime), Search and the TV Remote; no media library tab.
         TabCoordinator {
-            TabItem.contentGroup(provider: DefaultContentGroupProvider())
+            TabItem.pirateFinHome
             TabItem.search
+            TabItem.pirateFinRemote
         }
         #else
         TabCoordinator {
@@ -161,8 +162,16 @@ private struct FirstTabSettingsBarButton: View {
     var body: some View {
         if router.isRootOfPath,
            let userSession {
-            SettingsBarButton(userSession: userSession) {
-                router.route(to: .settings)
+            // PirateFin: the profile picture opens the profile sheet (switch, add, settings, sign out).
+            PFProfileBarButton(userSession: userSession) { action in
+                switch action {
+                case .settings:
+                    router.route(to: .settings)
+                case .addProfile:
+                    router.route(to: .userSignIn(server: userSession.server))
+                case .switchTo, .signOut:
+                    break // handled by PFProfileBarButton
+                }
             }
         }
     }
