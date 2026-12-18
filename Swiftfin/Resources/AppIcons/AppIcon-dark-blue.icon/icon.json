@@ -1,24 +1,21 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "display-p3:0.00000,0.00000,0.00000,1.00000",
-      "display-p3:0.00000,0.00000,0.00000,1.00000"
-    ]
+  "fill": {
+    "solid": "display-p3:0.10196,0.10196,0.10196,1.00000"
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "image-name" : "Glyph.svg",
-          "name" : "Glyph"
+          "image-name": "Glyph.png",
+          "name": "Glyph"
         }
       ]
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
+  "supported-platforms": {
+    "circles": [
       "watchOS"
     ],
-    "squares" : "shared"
+    "squares": "shared"
   }
 }

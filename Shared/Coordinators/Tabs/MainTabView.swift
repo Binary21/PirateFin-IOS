@@ -32,10 +32,10 @@ struct MainTabView: View {
 
     private static var defaultTabCoordinator: TabCoordinator {
         #if os(iOS)
+        // PirateFin: no media library tab. The Remote tab is added in the remote phase.
         TabCoordinator {
             TabItem.contentGroup(provider: DefaultContentGroupProvider())
             TabItem.search
-            TabItem.media
         }
         #else
         TabCoordinator {

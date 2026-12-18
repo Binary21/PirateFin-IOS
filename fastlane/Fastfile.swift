@@ -88,7 +88,7 @@ class Fastfile: LaneFile {
         let device: String
     }
 
-    private let bundleIdentifier = "org.jellyfin.swiftfin"
+    private let bundleIdentifier = "org.piratefin.ios"
     private let xcodeProject = "Swiftfin.xcodeproj"
     private let sourcePackagesPath = "build/SourcePackages"
 

@@ -1,0 +1,87 @@
+name: "PirateFin iOS build"
+
+# Builds an UNSIGNED PirateFin .ipa for SideStore. Runs only on pushes to the
+# piratefin branch (code changes) and on demand, to save macOS minutes.
+on:
+  push:
+    branches: [ piratefin ]
+    paths-ignore:
+      - 'Translations/**'
+      - 'Documentation/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: piratefin-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: "Build unsigned IPA"
+    # Override with a repository variable MAC_RUNNER if GitHub renames images.
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-26' }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          xcode="$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -1)"
+          echo "Using $xcode"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+
+      - name: Restore Swift packages
+        id: swift-packages
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/SourcePackages/checkouts
+            build/SourcePackages/repositories
+            build/SourcePackages/artifacts
+            build/SourcePackages/workspace-state.json
+          key: spm-pf-${{ runner.os }}-${{ hashFiles('Swiftfin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: spm-pf-${{ runner.os }}-
+
+      - name: Build
+        run: bundle exec fastlane buildLane "scheme:Swiftfin"
+
+      - name: Save Swift packages
+        if: steps.swift-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/SourcePackages/checkouts
+            build/SourcePackages/repositories
+            build/SourcePackages/artifacts
+            build/SourcePackages/workspace-state.json
+          key: ${{ steps.swift-packages.outputs.cache-primary-key }}
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p fastlane/build/Payload
+          cp -R fastlane/build/*.xcarchive/Products/Applications/*.app fastlane/build/Payload/
+          cd fastlane/build
+          zip -qr -y "PirateFin-unsigned.ipa" Payload
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PirateFin-unsigned-ipa
+          path: fastlane/build/PirateFin-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

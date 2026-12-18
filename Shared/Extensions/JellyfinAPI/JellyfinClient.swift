@@ -17,7 +17,7 @@ extension JellyfinClient.Configuration {
         url: URL,
         accessToken: String? = nil
     ) -> Self {
-        let client = "Swiftfin \(UIDevice.platform)"
+        let client = "PirateFin iOS"
         let deviceName = UIDevice.current
             .name
             .folding(options: .diacriticInsensitive, locale: .current)
