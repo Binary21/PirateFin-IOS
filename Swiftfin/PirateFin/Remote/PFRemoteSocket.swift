@@ -60,7 +60,8 @@ final class PFRemoteSocket {
 
     func watch(sessionID: String?) {
         watchedSession = sessionID
-        send("PirateFinRemoteWatch", ["SessionId": sessionID.map { $0 as Any } ?? NSNull()])
+        let value: Any = sessionID ?? NSNull()
+        send("PirateFinRemoteWatch", ["SessionId": value])
     }
 
     func press(_ key: PFRemoteKey, sessionID: String) {
@@ -91,7 +92,10 @@ final class PFRemoteSocket {
         if let data {
             message["Data"] = data
         }
-        guard let json = try? JSONSerialization.data(withJSONObject: message),
+        // JSONSerialization throws an Objective-C exception (which `try?` can't catch) for anything it can't write:
+        // check first, so a bad value drops the message instead of the app.
+        guard JSONSerialization.isValidJSONObject(message),
+              let json = try? JSONSerialization.data(withJSONObject: message),
               let text = String(data: json, encoding: .utf8) else { return }
         task.send(.string(text)) { _ in }
     }
@@ -166,7 +170,9 @@ final class PFRemoteSocket {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = object["MessageType"] as? String,
-              let payload = object["Data"],
+              // Only object payloads are ours; others (ForceKeepAlive's bare number) would throw an exception below.
+              let payload = object["Data"] as? [String: Any],
+              JSONSerialization.isValidJSONObject(payload),
               let payloadData = try? JSONSerialization.data(withJSONObject: payload)
         else { return }
         let decoder = JSONDecoder()
