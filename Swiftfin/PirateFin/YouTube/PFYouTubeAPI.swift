@@ -297,6 +297,11 @@ struct PFYouTubeAPI {
 
     func refresh() async throws { try await send("POST", "Refresh") }
 
+    /// Pull to refresh: the server asks YouTube now (at most once a minute) and answers once the newest are in.
+    func pullRefresh() async throws {
+        _ = try await client.send(Request<Void>(path: path("Refresh"), method: .post, query: [("pull", "true")]))
+    }
+
     func video(_ id: String) async throws -> PFYTVideoDetails { try await get("Videos/\(id)") }
 
     func upNext(_ video: PFYTVideo) async throws -> [PFYTVideo] {

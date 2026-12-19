@@ -70,6 +70,15 @@ final class PFYTFeedModel: ObservableObject {
         }
     }
 
+    /// Pulling down at the top: YouTube is asked for new uploads (once a minute at most) and the newest come first;
+    /// pulls in between cycle through cached videos not shown yet.
+    func pullRefresh() async {
+        try? await api.pullRefresh()
+        hasNewVideos = false
+        hasMore = true
+        await load(reset: true)
+    }
+
     /// The Refresh button: the newest videos first (doesn't wait for YouTube).
     func refresh() async {
         try? await api.refresh()
@@ -154,12 +163,14 @@ struct PFYouTubeHome: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    Color.clear.frame(height: topInset).id("top")
+                    Color.clear.frame(height: 0).id("top")
                     content(proxy: proxy)
                 }
             }
             .scrollIndicators(.hidden)
-            .refreshable { await model.refresh() }
+            // Content (and the pull-to-refresh spinner) start below the Home header instead of hiding behind it.
+            .safeAreaPadding(.top, topInset)
+            .refreshable { await model.pullRefresh() }
         }
         .overlay(alignment: .bottom) { PFYTToastView(toast: $model.toast) }
         .task { await model.start() }
