@@ -9,7 +9,7 @@ import Foundation
 import SwiftUI
 
 /// Play: ready, or waiting (label, red fill 0…1).
-enum PFPlayState: Equatable {
+enum PFPlayButtonState: Equatable {
     case ready(String)
     case waiting(String, Double?)
 
@@ -49,7 +49,7 @@ final class PFDetailsModel: ObservableObject {
     @Published
     private(set) var failed = false
     @Published
-    private(set) var play: PFPlayState?
+    private(set) var play: PFPlayButtonState?
     @Published
     var dialog: PFDetailsDialog?
     @Published

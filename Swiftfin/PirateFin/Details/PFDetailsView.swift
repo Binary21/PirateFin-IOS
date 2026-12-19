@@ -475,7 +475,7 @@ struct PFDetailsView: View {
 /// Play: white when ready; grey with a red fill (the share that's downloaded) while it waits.
 struct PFPlayButton: View {
 
-    let state: PFPlayState?
+    let state: PFPlayButtonState?
     var caption: String?
     let action: () -> Void
 
