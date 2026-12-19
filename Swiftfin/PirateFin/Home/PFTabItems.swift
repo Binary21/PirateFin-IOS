@@ -14,7 +14,7 @@ extension TabItem {
 
     static var pirateFinRemote: TabItem {
         TabItem(id: "piratefin-remote", title: "Remote", systemImage: "appletvremote.gen4.fill") {
-            PFRemotePlaceholderView()
+            PFRemoteTab()
         }
     }
 }
