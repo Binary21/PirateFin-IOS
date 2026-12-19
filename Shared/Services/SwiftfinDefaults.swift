@@ -401,7 +401,8 @@ extension Defaults.Keys {
         }
 
         static var serverConnectionAutoSwitch: Key<Bool> {
-            UserKey("experimentalServerConnectionAutoSwitch", default: false)
+            // PirateFin: on, so backup server addresses are used without switching by hand.
+            UserKey("experimentalServerConnectionAutoSwitch", default: true)
         }
 
         #if os(iOS)

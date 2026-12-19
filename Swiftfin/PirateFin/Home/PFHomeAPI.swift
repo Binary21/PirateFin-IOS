@@ -30,7 +30,7 @@ struct PFHomeAPI {
 
     // MARK: - Plumbing
 
-    private func get<T: Decodable & Sendable>(_ path: String, _ query: [(String, String?)] = []) async throws -> T {
+    func get<T: Decodable & Sendable>(_ path: String, _ query: [(String, String?)] = []) async throws -> T {
         try await client.send(Request<T>(path: path, method: "GET", query: query)).value
     }
 
@@ -175,7 +175,7 @@ struct PFHomeAPI {
 
     // MARK: - Images
 
-    private func url(_ path: String, _ query: [URLQueryItem]) -> URL? {
+    func url(_ path: String, _ query: [URLQueryItem]) -> URL? {
         guard var components = URLComponents(url: client.configuration.url, resolvingAgainstBaseURL: false) else { return nil }
         let base = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = base + path
@@ -183,7 +183,7 @@ struct PFHomeAPI {
         return components.url
     }
 
-    private func image(_ id: String, _ type: String, _ tag: String, maxWidth: Int) -> URL? {
+    func image(_ id: String, _ type: String, _ tag: String, maxWidth: Int) -> URL? {
         url("/Items/\(id)/Images/\(type)", [
             URLQueryItem(name: "tag", value: tag),
             URLQueryItem(name: "quality", value: "90"),

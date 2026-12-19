@@ -72,7 +72,7 @@ struct ServerConnectionView: View {
         Form(systemImage: "network") {
             if isAutoSwitchFeatureEnabled {
                 Section {
-                    Toggle(L10n.autoSwitch, isOn: $viewModel.isAutoSwitchEnabled)
+                    Toggle("Use backup addresses automatically", isOn: $viewModel.isAutoSwitchEnabled)
 
                     if viewModel.isAutoSwitchEnabled {
                         Button {
@@ -92,18 +92,18 @@ struct ServerConnectionView: View {
                         .disabled(viewModel.isEvaluatingAutoSwitchConnection)
                     }
                 } footer: {
-                    Text(L10n.autoSwitchDescription)
+                    Text("Each time PirateFin opens (or the network changes) it tries the addresses below from the top, and uses the first one that answers. Put your home address first and the outside one (e.g. your DuckDNS address) below it.")
                 }
                 .disabled(isEditing)
             }
 
-            Section(L10n.connections) {
+            Section {
                 ForEach(viewModel.connections) { connection in
                     serverConnectionRow(connection)
                 }
                 .onMove(perform: viewModel.moveConnections)
 
-                Button(L10n.add) {
+                Button("Add address") {
                     router.route(
                         to: .editServerConnection(
                             viewModel: viewModel,
@@ -112,13 +112,17 @@ struct ServerConnectionView: View {
                     )
                 }
                 .disabled(isEditing)
+            } header: {
+                Text("Server addresses")
+            } footer: {
+                Text("Tap Edit to drag them into order: the top one is the primary, the rest are backups.")
             }
         }
         .environment(\.editMode, $editMode)
         .animation(.linear(duration: 0.1), value: isEditing)
         .animation(.linear(duration: 0.1), value: viewModel.connections)
         .animation(.linear(duration: 0.1), value: viewModel.isAutoSwitchEnabled)
-        .navigationTitle(L10n.connections)
+        .navigationTitle("Server addresses")
         .topBarTrailing {
             if viewModel.connections.count > 1 {
                 Button(isEditing ? L10n.done : L10n.edit) {

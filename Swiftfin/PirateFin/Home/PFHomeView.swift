@@ -4,6 +4,7 @@
 // poster cards.
 //
 
+import Combine
 import AVFoundation
 import FactoryKit
 import JellyfinAPI
@@ -66,6 +67,13 @@ struct PFHomeView: View {
         .preferredColorScheme(.dark)
         .toolbar(.hidden, for: .navigationBar)
         .task { await loadLibraries() }
+        .onReceive(Notifications[.didChangeServerConnection].publisher.receive(on: DispatchQueue.main)) { _ in
+            // Switched between the home and backup address: load everything again through the new one.
+            libraries = nil
+            models = [:]
+            youTube = nil
+            Task { await loadLibraries() }
+        }
     }
 
     // MARK: - Header
@@ -73,11 +81,11 @@ struct PFHomeView: View {
     private var header: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("P")
-                    .font(.system(size: 21, weight: .heavy))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(PFColor.red, in: RoundedRectangle(cornerRadius: 6))
+                // The PirateFin "P" (cassette and crossbones), as on web and the TV.
+                Image("PirateFinLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 36)
                     .accessibilityLabel("PirateFin")
 
                 Spacer()
@@ -261,7 +269,7 @@ private struct PFHomeTabContent: View {
     }
 
     private func openItem(_ item: PFItem) {
-        router.route(to: .item(id: item.isEpisode ? (item.seriesId ?? item.id) : item.id))
+        router.route(to: .pfItem(id: item.id))
     }
 
     /// Plays the item if it's ready, else opens its page (where its download state shows).
@@ -276,7 +284,7 @@ private struct PFHomeTabContent: View {
             guard let entry = try? await userSession.getFullItem(id: item.id),
                   let intent = entry.snapshot.getPlaybackIntent(userSession: userSession)
             else {
-                router.route(to: .item(id: item.id))
+                router.route(to: .pfItem(id: item.id, episodePage: true))
                 return
             }
             playMedia(intent: intent)

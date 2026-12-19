@@ -35,7 +35,7 @@ struct MainTabView: View {
         // PirateFin: Home (Movies / Shows / Anime), Search and the TV Remote; no media library tab.
         TabCoordinator {
             TabItem.pirateFinHome
-            TabItem.search
+            TabItem.pirateFinSearch
             TabItem.pirateFinRemote
         }
         #else

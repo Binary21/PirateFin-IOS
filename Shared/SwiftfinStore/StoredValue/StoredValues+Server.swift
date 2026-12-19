@@ -84,7 +84,8 @@ extension StoredValues.Keys {
             ServerKey(
                 ownerID: id,
                 field: "isAutoSwitchEnabled",
-                default: false
+                // PirateFin: try the addresses in order (primary first) every time the app opens.
+                default: true
             )
         }
     }

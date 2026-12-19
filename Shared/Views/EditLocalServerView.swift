@@ -54,7 +54,7 @@ struct EditLocalServerView: View {
                     router.route(to: .serverConnections(viewModel: viewModel))
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.connection)
+                        Text("Server addresses")
 
                         Text((viewModel.activeConnection?.url ?? viewModel.server.effectiveServerURL).absoluteString)
                             .font(.subheadline)

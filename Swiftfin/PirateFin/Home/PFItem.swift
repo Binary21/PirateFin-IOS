@@ -45,6 +45,22 @@ struct PFItem: Decodable, Hashable, Identifiable, Sendable {
     var releaseStatus: String?
     var backupImageUrl: String?
     var isReadyToPlay: Bool?
+    var firstAiring: String?
+    // Details pages
+    var seasonId: String?
+    var seasonName: String?
+    var premiereDate: String?
+    var communityRating: Double?
+    var officialRating: String?
+    var seriesStatus: String?
+    var childCount: Int?
+    var canDelete = false
+    var isInternet = false
+    var isSubscribed: Bool?
+    var isAnime: Bool?
+    var subscriptionLanguage: String?
+    var parentBackdropItemId: String?
+    var parentBackdropImageTags: [String] = []
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PFCodingKey.self)
@@ -68,6 +84,69 @@ struct PFItem: Decodable, Hashable, Identifiable, Sendable {
         releaseStatus = values.pfValue("ReleaseStatus")
         backupImageUrl = values.pfValue("BackupImageUrl")
         isReadyToPlay = values.pfValue("IsReadyToPlay")
+        firstAiring = values.pfValue("FirstAiring")
+        seasonId = values.pfValue("SeasonId")
+        seasonName = values.pfValue("SeasonName")
+        premiereDate = values.pfValue("PremiereDate")
+        communityRating = values.pfValue("CommunityRating")
+        officialRating = values.pfValue("OfficialRating")
+        seriesStatus = values.pfValue("Status")
+        childCount = values.pfValue("ChildCount")
+        canDelete = values.pfValue("CanDelete") ?? false
+        isInternet = values.pfValue("IsInternet") ?? false
+        isSubscribed = values.pfValue("IsSubscribed")
+        isAnime = values.pfValue("IsAnime")
+        subscriptionLanguage = values.pfValue("SubscriptionLanguage")
+        parentBackdropItemId = values.pfValue("ParentBackdropItemId")
+        parentBackdropImageTags = values.pfValue("ParentBackdropImageTags") ?? []
+    }
+
+    var airDate: Date? { PFDate.parse(firstAiring) }
+
+    /// Waiting for a release: not aired, still searching, nothing found, or a source to pick.
+    var isAwaitingRelease: Bool {
+        guard let status = releaseStatus else { return false }
+        return status != "Downloaded" && status != "Available" && status != "Downloading"
+    }
+
+    /// Opening it starts (or follows) its download: Play waits until enough is on disk.
+    var isDownloadingVideo: Bool {
+        releaseStatus == "Available" || releaseStatus == "Downloading" || isReadyToPlay == false
+    }
+
+    /// PirateFin series, seasons and episodes (web: isPirateFinTvItem).
+    var isPirateFinTv: Bool {
+        ((type == "Series" || type == "Season") && isInternet) || (type == "Episode" && releaseStatus != nil)
+    }
+
+    var isResumable: Bool { (userData?.playbackPositionTicks ?? 0) > 0 }
+
+    var isPlayed: Bool { userData?.played == true }
+
+    /// The status line under an episode or on a card (web: getStatusText); nil for regular / downloaded items.
+    func statusText(now: Date = Date()) -> String? {
+        switch releaseStatus {
+        case "Unaired":
+            guard let air = airDate else { return "Coming soon" }
+            let remaining = air.timeIntervalSince(now)
+            if remaining > 0, remaining < 86400 {
+                let minutes = max(1, Int(remaining / 60))
+                return minutes >= 60 ? "Airs in \(minutes / 60)h \(minutes % 60)m" : "Airs in \(minutes)m"
+            }
+            return "Airs \(PFDate.airTime(air, now: now))"
+        case "Searching": return "Finding a release…"
+        case "ChooseSource": return "Choose a source"
+        case "Available": return "Ready"
+        case "NotFound": return "No release found"
+        default: return nil
+        }
+    }
+
+    /// "24m" / "1h 5m".
+    var runtimeText: String? {
+        guard let ticks = runTimeTicks, ticks > 0 else { return nil }
+        let minutes = Int((Double(ticks) / 600_000_000).rounded())
+        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
     }
 
     var isEpisode: Bool { type == "Episode" }
@@ -203,5 +282,24 @@ enum PFDate {
 
     static func iso(_ date: Date) -> String {
         plain.string(from: date)
+    }
+
+    /// "Today 9:00 PM", "Tomorrow 9:00 PM", or "Fri, Oct 24, 9:00 PM" (web: formatAirTime).
+    static func airTime(_ date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today \(time)" }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
+            return "Tomorrow \(time)"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Yesterday \(time)"
+        }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+    }
+
+    /// "Oct 6, 2023".
+    static func day(_ text: String?) -> String? {
+        parse(text)?.formatted(date: .abbreviated, time: .omitted)
     }
 }

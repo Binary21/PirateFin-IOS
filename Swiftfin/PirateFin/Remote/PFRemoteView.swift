@@ -5,6 +5,7 @@
 // a text box on the TV has the selector.
 //
 
+import Combine
 import FactoryKit
 import SwiftUI
 
@@ -13,13 +14,20 @@ struct PFRemoteTab: View {
     @Injected(\.currentUserSession)
     private var userSession
 
+    /// Bumped when the app switches server address (home ↔ backup): the remote reconnects on the new one.
+    @State
+    private var connection = ""
+
     var body: some View {
-        if let userSession {
-            PFRemoteScreen(userSession: userSession)
-                .id(userSession.user.id)
-        } else {
-            PFColor.background.ignoresSafeArea()
+        Group {
+            if let userSession {
+                PFRemoteScreen(userSession: userSession)
+                    .id("\(userSession.user.id)-\(connection)")
+            } else {
+                PFColor.background.ignoresSafeArea()
+            }
         }
+        .onReceive(Notifications[.didChangeServerConnection].publisher.receive(on: DispatchQueue.main)) { connection = $0.id }
     }
 }
 
