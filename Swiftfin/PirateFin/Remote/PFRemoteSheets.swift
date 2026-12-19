@@ -35,7 +35,7 @@ struct PFRemotePicker: View {
                         } label: {
                             row(tv)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PFPressStyle())
                     }
 
                     if model.tvs?.isEmpty ?? true {
@@ -283,7 +283,7 @@ struct PFRemotePlayback: View {
                     .frame(width: 72, height: 72)
                     .background(.white, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PFPressStyle())
             .accessibilityLabel(model.session?.isPaused == true ? "Play" : "Pause")
             icon("goforward.10", "Forward 10 seconds", size: 24) { model.jump(10) }
             icon("forward.end.fill", "Next episode", size: 20) { model.playstate("NextTrack") }
@@ -325,7 +325,7 @@ struct PFRemotePlayback: View {
             } label: {
                 chip("Skip Intro", systemImage: "forward.frame")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PFPressStyle())
         }
     }
 
@@ -339,7 +339,7 @@ struct PFRemotePlayback: View {
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .overlay(Capsule().stroke(PFColor.divider, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PFPressStyle())
     }
 
     private func icon(_ systemImage: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
@@ -349,7 +349,7 @@ struct PFRemotePlayback: View {
                 .frame(width: 52, height: 52)
                 .background(PFColor.raised, in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PFPressStyle())
         .accessibilityLabel(label)
     }
 
@@ -408,7 +408,7 @@ struct PFRemoteListening: View {
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .background(PFColor.raised, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PFPressStyle())
             .disabled(model.listener == nil)
         }
         .padding(.horizontal, 20)
@@ -526,6 +526,17 @@ private struct PFNudgeControl: View {
                 .frame(width: 32, height: 32)
                 .background(PFColor.surface, in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PFPressStyle())
+    }
+}
+
+/// Remote sheet buttons: dim and shrink a little while pressed, so a press shows (the sheet's own glow shows anywhere).
+struct PFPressStyle: ButtonStyle {
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
