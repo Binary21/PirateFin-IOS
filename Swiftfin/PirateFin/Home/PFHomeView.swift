@@ -1,7 +1,7 @@
 //
-// PirateFin for iOS. The Home tab (mockup option B): a gradient header with the P logo, the Movies / Shows / Anime
-// pills and the profile picture (solid once scrolled), a full-width 16:9 billboard with trailers, then rows of
-// wide cards.
+// PirateFin for iOS. The Home tab (mockup option A): a header with the P logo, the profile picture and the centred
+// Movies / Shows / Anime pills (solid once scrolled), a big poster card billboard with trailers, then rows of
+// poster cards.
 //
 
 import AVFoundation
@@ -67,8 +67,10 @@ struct PFHomeView: View {
         VStack(spacing: 10) {
             HStack {
                 Text("P")
-                    .font(.system(size: 32, weight: .black))
-                    .foregroundStyle(PFColor.red)
+                    .font(.system(size: 21, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(PFColor.red, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityLabel("PirateFin")
 
                 Spacer()
@@ -86,24 +88,26 @@ struct PFHomeView: View {
                     }
                 }
             }
+            .frame(height: 44)
 
             if let libraries, libraries.count > 1 {
                 HStack(spacing: 8) {
+                    Spacer()
                     ForEach(libraries.map { $0.0 }, id: \.self) { library in
                         Button {
                             selected = library
                             scrolled = false
                         } label: {
                             Text(library.title)
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
+                                .font(.subheadline.weight(selected == library ? .bold : .medium))
+                                .padding(.horizontal, 16)
+                                .frame(height: 34)
                                 .background {
                                     Capsule()
-                                        .fill(selected == library ? Color.white : Color.clear)
-                                        .overlay(Capsule().stroke(Color.white.opacity(0.6), lineWidth: selected == library ? 0 : 1))
+                                        .fill(selected == library ? Color.white.opacity(0.22) : Color.clear)
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: selected == library ? 0 : 1))
                                 }
-                                .foregroundStyle(selected == library ? Color.black : Color.white)
+                                .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
                     }
@@ -115,7 +119,7 @@ struct PFHomeView: View {
         .padding(.bottom, 10)
         .background {
             ZStack {
-                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
                 PFColor.background.opacity(scrolled ? 1 : 0)
             }
             .ignoresSafeArea(edges: .top)
@@ -200,11 +204,12 @@ private struct PFHomeTabContent: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .padding(.top, PFHomeLayout.headerHeight)
             .padding(.bottom, 30)
         }
-        .ignoresSafeArea(edges: .top)
+        .scrollClipDisabled()
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top > 140
+            geometry.contentOffset.y + geometry.contentInsets.top > 40
         } action: { _, isScrolled in
             onScrolled(isScrolled)
         }
@@ -254,6 +259,15 @@ private struct PFHomeTabContent: View {
 
 // MARK: - Billboard
 
+enum PFHomeLayout {
+
+    /// Logo row + pills, under the status bar.
+    static let headerHeight: CGFloat = 98
+    /// The billboard card is 342 × 420 on a 390-wide phone.
+    static let cardInset: CGFloat = 24
+    static let cardAspect: CGFloat = 342 / 420
+}
+
 private struct PFBillboard: View {
 
     @ObservedObject
@@ -270,73 +284,51 @@ private struct PFBillboard: View {
     private var muted = true
     @State
     private var cycle: Task<Void, Never>?
+    @State
+    private var width: CGFloat = 390
+
+    private var cardWidth: CGFloat { max(width - PFHomeLayout.cardInset * 2, 100) }
+    private var cardHeight: CGFloat { cardWidth / PFHomeLayout.cardAspect }
 
     var body: some View {
         let slides = model.slides ?? []
 
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack(alignment: .bottomTrailing) {
+        VStack(spacing: 12) {
+            if slides.isEmpty {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(PFColor.surface)
+                    .frame(width: cardWidth, height: cardHeight)
+                    .overlay {
+                        if model.slides == nil { ProgressView() }
+                    }
+            } else {
                 TabView(selection: $index) {
                     ForEach(Array(slides.enumerated()), id: \.element.id) { offset, slide in
-                        PFRemoteImage(url: api.backdrop(slide.item, playItem: slide.playItem))
+                        card(slide, isCurrent: offset == index)
+                            .frame(width: cardWidth, height: cardHeight)
+                            .frame(maxWidth: .infinity)
                             .tag(offset)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-
-                if let trailer {
-                    PFPlayerLayerView(player: trailer)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-
-                LinearGradient(colors: [.clear, PFColor.background], startPoint: .center, endPoint: .bottom)
-                    .allowsHitTesting(false)
-
-                if trailer != nil {
-                    Button {
-                        muted.toggle()
-                        trailer?.isMuted = muted
-                    } label: {
-                        Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.footnote.weight(.semibold))
-                            .frame(width: 34, height: 34)
-                            .background(.black.opacity(0.5), in: Circle())
-                            .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(12)
-                    .accessibilityLabel(muted ? "Unmute trailer" : "Mute trailer")
-                }
-            }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .background(PFColor.surface)
-            .clipped()
-
-            if slides.indices.contains(index) {
-                details(slides[index])
-                    .padding(.horizontal, 16)
+                .frame(height: cardHeight + 30)
+                .padding(.vertical, -15)
 
                 if slides.count > 1 {
                     HStack(spacing: 6) {
                         ForEach(slides.indices, id: \.self) { dot in
                             Capsule()
                                 .fill(dot == index ? Color.white : Color.white.opacity(0.35))
-                                .frame(width: dot == index ? 18 : 6, height: 6)
+                                .frame(width: dot == index ? 18 : 4, height: 4)
                         }
                     }
-                    .frame(maxWidth: .infinity)
                     .animation(.easeInOut(duration: 0.2), value: index)
                 }
-            } else if model.slides == nil {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(PFColor.surface)
-                    .frame(height: 90)
-                    .padding(.horizontal, 16)
             }
         }
-        .padding(.top, 0)
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(alignment: .top) { tint(slides) }
         .onChange(of: index) { startCycle() }
         .onChange(of: model.slides?.map(\.id)) {
             if index >= (model.slides?.count ?? 0) { index = 0 }
@@ -346,29 +338,95 @@ private struct PFBillboard: View {
         .onDisappear { stopTrailer(); cycle?.cancel() }
     }
 
+    /// The current poster, blurred, behind the header and card (the mockup's coloured glow).
+    @ViewBuilder
+    private func tint(_ slides: [PFSlide]) -> some View {
+        if slides.indices.contains(index) {
+            PFRemoteImage(url: api.poster(slides[index].item, maxWidth: 300))
+                .blur(radius: 50)
+                .opacity(0.6)
+                .frame(height: cardHeight + PFHomeLayout.headerHeight + 160)
+                .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                .padding(.top, -(PFHomeLayout.headerHeight + 100))
+                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 0.6), value: index)
+        }
+    }
+
+    private func card(_ slide: PFSlide, isCurrent: Bool) -> some View {
+        ZStack {
+            PFRemoteImage(url: api.poster(slide.item, maxWidth: 700)) {
+                LinearGradient(colors: [PFColor.raised, PFColor.surface], startPoint: .top, endPoint: .bottom)
+            }
+
+            if isCurrent, let trailer {
+                PFPlayerLayerView(player: trailer)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            LinearGradient(
+                stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.88), location: 1)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            if isCurrent, trailer != nil {
+                Button {
+                    muted.toggle()
+                    trailer?.isMuted = muted
+                } label: {
+                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                        .background(Color(white: 0.16).opacity(0.6), in: Circle())
+                        .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .accessibilityLabel(muted ? "Unmute trailer" : "Mute trailer")
+            }
+
+            details(slide)
+                .padding(16)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.6), radius: 20, y: 12)
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .onTapGesture { open(slide.item) }
+    }
+
     private func details(_ slide: PFSlide) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 10) {
             if let logo = api.logo(slide.item) {
-                PFRemoteImage(url: logo, contentMode: .fit, alignment: .leading) {
+                PFRemoteImage(url: logo, contentMode: .fit, alignment: .bottom) {
                     title(slide.item.name)
                 }
-                .frame(maxWidth: 220, maxHeight: 60, alignment: .leading)
+                .frame(maxWidth: cardWidth * 0.75)
+                .frame(height: 70)
             } else {
                 title(slide.item.name)
             }
 
             if !slide.badge.isEmpty {
                 Text(slide.badge)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PFColor.red)
+                    .font(.caption.weight(.bold))
                     .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(PFColor.red, in: RoundedRectangle(cornerRadius: 4))
             }
 
-            if let overview = slide.item.overview, !overview.isEmpty {
-                Text(overview)
-                    .font(.subheadline)
-                    .foregroundStyle(PFColor.muted)
-                    .lineLimit(2)
+            let genres = slide.item.genres.prefix(3).joined(separator: " · ")
+            if !genres.isEmpty {
+                Text(genres)
+                    .font(.footnote)
+                    .foregroundStyle(Color(white: 0.82))
+                    .lineLimit(1)
             }
 
             HStack(spacing: 10) {
@@ -376,31 +434,30 @@ private struct PFBillboard: View {
                     play(slide.playItem)
                 } label: {
                     Label(slide.playItem.canPlayNow ? "Play" : "Open", systemImage: "play.fill")
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .font(.body.weight(.bold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(.white, in: RoundedRectangle(cornerRadius: 6))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(Color(white: 0.08))
                 }
                 Button {
                     open(slide.item)
                 } label: {
                     Label("More Info", systemImage: "info.circle")
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color(white: 0.43).opacity(0.7), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
             .buttonStyle(.plain)
-            .padding(.top, 4)
         }
+        .multilineTextAlignment(.center)
     }
 
     private func title(_ text: String) -> some View {
         Text(text)
-            .font(.title2.weight(.heavy))
+            .font(.system(size: 34, weight: .heavy))
             .lineLimit(2)
+            .minimumScaleFactor(0.6)
     }
 
     // MARK: Slides and trailers
@@ -486,14 +543,14 @@ private struct PFHomeRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(row.title)
-                .font(.headline)
-                .padding(.horizontal, 16)
+                .font(.system(size: 17, weight: .bold))
+                .padding(.horizontal, 12)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 10) {
+                LazyHStack(alignment: .top, spacing: 8) {
                     if let items = row.items {
                         ForEach(items) { item in
-                            PFWideCard(item: item, imageURL: api.cardImage(item), showProgress: row.isContinue)
+                            PFPosterCard(item: item, imageURL: api.poster(item), showProgress: row.isContinue)
                                 .onTapGesture { open(item) }
                                 .contextMenu {
                                     if row.isContinue {
@@ -508,21 +565,23 @@ private struct PFHomeRowView: View {
                         }
                     } else {
                         ForEach(0 ..< 4, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 6)
+                            RoundedRectangle(cornerRadius: 4)
                                 .fill(PFColor.surface)
-                                .frame(width: PFWideCard.width, height: PFWideCard.width * 9 / 16)
+                                .frame(width: PFPosterCard.width, height: PFPosterCard.height)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
             }
         }
     }
 }
 
-private struct PFWideCard: View {
+/// A 2:3 poster card. Next Up / Continue cards add a red progress bar and the episode or time left underneath.
+private struct PFPosterCard: View {
 
-    static let width: CGFloat = 220
+    static let width: CGFloat = 104
+    static let height: CGFloat = 152
 
     let item: PFItem
     let imageURL: URL?
@@ -532,35 +591,32 @@ private struct PFWideCard: View {
         item.isEpisode ? (item.seriesName ?? item.name) : item.name
     }
 
-    private var subtitle: String {
-        if item.isEpisode {
-            let number = item.episodeNumber
-            return number.isEmpty ? item.name : "\(number) · \(item.name)"
-        }
-        if showProgress, !item.timeLeft.isEmpty { return item.timeLeft }
-        return item.productionYear.map(String.init) ?? ""
+    private var caption: String {
+        guard showProgress else { return "" }
+        if item.isEpisode, !item.episodeNumber.isEmpty { return item.episodeNumber }
+        return item.timeLeft
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .bottomLeading) {
                 PFRemoteImage(url: imageURL) {
-                    ZStack {
-                        PFColor.surface
+                    ZStack(alignment: .bottomLeading) {
+                        LinearGradient(colors: [PFColor.raised, PFColor.surface], startPoint: .top, endPoint: .bottom)
                         Text(title)
-                            .font(.caption.weight(.semibold))
-                            .multilineTextAlignment(.center)
+                            .font(.system(size: 13, weight: .heavy))
+                            .lineLimit(3)
                             .padding(8)
                     }
                 }
 
                 if let status = statusLabel {
                     Text(status)
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(6)
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3))
+                        .padding(5)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
 
@@ -571,25 +627,23 @@ private struct PFWideCard: View {
                             Rectangle().fill(PFColor.red).frame(width: proxy.size.width * item.playedFraction)
                         }
                     }
-                    .frame(height: 4)
+                    .frame(height: 3)
                 }
             }
-            .frame(width: Self.width, height: Self.width * 9 / 16)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .frame(width: Self.width, height: Self.height)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .contentShape(RoundedRectangle(cornerRadius: 4))
 
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .lineLimit(1)
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.caption)
+            if !caption.isEmpty {
+                Text(caption)
+                    .font(.caption2)
                     .foregroundStyle(PFColor.muted)
                     .lineLimit(1)
             }
         }
         .frame(width: Self.width, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel([title, caption].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 
     /// PirateFin's state for titles that aren't playable yet.

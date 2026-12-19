@@ -214,6 +214,16 @@ struct PFHomeAPI {
         return item.backupImageUrl.flatMap { URL(string: $0) }
     }
 
+    /// Poster art (2:3): the movie's or series' poster; an episode shows its series' poster.
+    func poster(_ item: PFItem, maxWidth: Int = 320) -> URL? {
+        if item.isEpisode, let seriesID = item.seriesId {
+            if let tag = item.seriesPrimaryImageTag { return image(seriesID, "Primary", tag, maxWidth: maxWidth) }
+            return url("/Items/\(seriesID)/Images/Primary", [URLQueryItem(name: "maxWidth", value: "\(maxWidth)")])
+        }
+        if let tag = item.imageTags["Primary"] { return image(item.id, "Primary", tag, maxWidth: maxWidth) }
+        return item.backupImageUrl.flatMap { URL(string: $0) }
+    }
+
     func logo(_ item: PFItem) -> URL? {
         if let tag = item.imageTags["Logo"] { return image(item.id, "Logo", tag, maxWidth: 600) }
         if let tag = item.parentLogoImageTag, let id = item.parentLogoItemId { return image(id, "Logo", tag, maxWidth: 600) }
