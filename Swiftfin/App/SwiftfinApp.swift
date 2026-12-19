@@ -17,8 +17,8 @@ struct SwiftfinApp: App {
 
         UIScrollView.appearance().keyboardDismissMode = .onDrag
 
-        // Sometimes the tab bar won't appear properly on push, always have material background.
-        UITabBar.appearance().scrollEdgeAppearance = UITabBarAppearance(idiom: .unspecified)
+        // PirateFin: its dark greys and red on the bars and lists (replaces the material tab bar).
+        PFAppearance.apply()
 
         Task {
             await SwiftfinSpotlight.addSwiftfinToSpotlight()

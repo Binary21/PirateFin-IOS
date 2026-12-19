@@ -50,11 +50,8 @@ private struct StoredThemePreferencesModifier: ViewModifier {
         #if os(tvOS)
         AppTheme.Value(appearance: .dark, accentColor: userID == nil ? .jellyfinPurple : userAccentColor)
         #else
-        if userID != nil {
-            AppTheme.Value(appearance: userAppearance, accentColor: userAccentColor)
-        } else {
-            AppTheme.Value(appearance: useSplashscreen ? .dark : appAppearance)
-        }
+        // PirateFin: always the PirateFin look, dark with the PirateFin red, whatever was picked in Settings.
+        AppTheme.Value(appearance: .dark, accentColor: .pirateFinRed)
         #endif
     }
 

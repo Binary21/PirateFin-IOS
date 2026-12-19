@@ -10,7 +10,11 @@ import SwiftUI
 
 extension Color {
 
-    static let jellyfinPurple = Color(red: 172 / 255, green: 92 / 255, blue: 195 / 255, opacity: 1)
+    /// PirateFin's red (#E50914), the app's one accent.
+    static let pirateFinRed = Color(red: 229 / 255, green: 9 / 255, blue: 20 / 255, opacity: 1)
+
+    /// PirateFin: Swiftfin's purple is PirateFin red everywhere it's used (defaults, sign in, settings).
+    static let jellyfinPurple = pirateFinRed
 
     var uiColor: UIColor {
         UIColor(self)

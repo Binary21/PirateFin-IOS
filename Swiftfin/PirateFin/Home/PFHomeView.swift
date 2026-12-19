@@ -27,12 +27,19 @@ struct PFHomeView: View {
     private var loadFailed = false
     @State
     private var scrolled = false
+    /// Set when YouTube is on for this profile: the YouTube pill after the libraries.
+    @State
+    private var youTube: PFYouTubeAPI?
+    @State
+    private var showingYouTube = false
 
     var body: some View {
         ZStack(alignment: .top) {
             PFColor.background.ignoresSafeArea()
 
-            if let selected, let model = models[selected] {
+            if showingYouTube, let youTube {
+                PFYouTubeHome(api: youTube, topInset: 98)
+            } else if let selected, let model = models[selected] {
                 PFHomeTabContent(model: model, api: model.api, userSession: userSession) { scrolled = $0 }
                     .id(selected)
             } else if loadFailed {
@@ -90,26 +97,21 @@ struct PFHomeView: View {
             }
             .frame(height: 44)
 
-            if let libraries, libraries.count > 1 {
+            if let libraries, libraries.count + (youTube == nil ? 0 : 1) > 1 {
                 HStack(spacing: 8) {
                     Spacer()
                     ForEach(libraries.map { $0.0 }, id: \.self) { library in
-                        Button {
+                        pill(library.title, on: !showingYouTube && selected == library) {
                             selected = library
+                            showingYouTube = false
                             scrolled = false
-                        } label: {
-                            Text(library.title)
-                                .font(.subheadline.weight(selected == library ? .bold : .medium))
-                                .padding(.horizontal, 16)
-                                .frame(height: 34)
-                                .background {
-                                    Capsule()
-                                        .fill(selected == library ? Color.white.opacity(0.22) : Color.clear)
-                                        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: selected == library ? 0 : 1))
-                                }
-                                .foregroundStyle(.white)
                         }
-                        .buttonStyle(.plain)
+                    }
+                    if youTube != nil {
+                        pill("YouTube", on: showingYouTube) {
+                            showingYouTube = true
+                            scrolled = true
+                        }
                     }
                     Spacer()
                 }
@@ -127,12 +129,37 @@ struct PFHomeView: View {
         }
     }
 
+    private func pill(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(on ? .bold : .medium))
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background {
+                    Capsule()
+                        .fill(on ? Color.white.opacity(0.22) : Color.clear)
+                        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: on ? 0 : 1))
+                }
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Loading
 
     private func loadLibraries() async {
         guard let userSession, libraries == nil || loadFailed else { return }
         loadFailed = false
         let api = PFHomeAPI(client: userSession.client, userID: userSession.user.id, accessToken: userSession.user.accessToken)
+        let youTubeAPI = PFYouTubeAPI(client: userSession.client)
+        Task {
+            // Only profiles with YouTube turned on get the pill.
+            let enabled = (try? await youTubeAPI.status())?.enabled ?? false
+            youTube = enabled ? youTubeAPI : nil
+            if !enabled { showingYouTube = false }
+        }
         do {
             let found = try await api.libraries()
             var models: [PFLibrary: PFHomeTabModel] = [:]
