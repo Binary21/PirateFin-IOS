@@ -54,6 +54,17 @@ final class PFPrivateListener: ObservableObject {
     private var lastResyncAt = Date.distantPast
     private var correcting = false
     private var holdUntil = Date.distantPast
+    private var recentGaps: [Double] = []
+    private var clockOffsetGoalMs: Double = 0
+    private var clockSettled = false
+    private var started = false
+
+    /// What the phone is doing, for the sync panel: how far off it is, speed fixes and restarts so far.
+    @Published
+    private(set) var diagnostics = ""
+    private var speedFixes = 0
+    private var restarts = 0
+    private var lastDiagnosticsAt = Date.distantPast
 
     init(api: PFHomeAPI, deviceID: String) {
         self.api = api
@@ -143,7 +154,12 @@ final class PFPrivateListener: ObservableObject {
         bestRoundTripMs += 2
         if roundTrip <= bestRoundTripMs {
             bestRoundTripMs = roundTrip
-            clockOffsetMs = Double(pong.serverTimeMs) - (Double(pong.clientTimeMs) + roundTrip / 2)
+            clockOffsetGoalMs = Double(pong.serverTimeMs) - (Double(pong.clientTimeMs) + roundTrip / 2)
+            // Before the sound starts, take it straight away; after, glide to it (see correct()) so it can't jolt.
+            if !started || !clockSettled {
+                clockOffsetMs = clockOffsetGoalMs
+                clockSettled = true
+            }
         }
     }
 
@@ -246,16 +262,38 @@ final class PFPrivateListener: ObservableObject {
             }
         }
 
-        // Small drift: lean on the speed, only past 60 ms, until within 15 ms.
-        if abs(gap) > 0.06 {
+        // Glide the clock to its newest reading, 2 ms a tick at most.
+        let clockStep = min(max(clockOffsetGoalMs - clockOffsetMs, -2), 2)
+        clockOffsetMs += clockStep
+
+        // Judge drift on the middle of the last second's readings, so one odd reading can't set off a fix.
+        recentGaps.append(gap)
+        if recentGaps.count > 4 { recentGaps.removeFirst(recentGaps.count - 4) }
+        let drift = recentGaps.sorted()[recentGaps.count / 2]
+
+        // Every speed change makes iOS restart its sound briefly (a click), so: one change to a fixed 2% when over
+        // 80 ms out, and one change back once within 20 ms. Nothing in between.
+        let base = Float(sync.rate)
+        var rate = player.rate
+        if !correcting, abs(drift) > 0.08 {
             correcting = true
-        } else if abs(gap) < 0.015 {
+            speedFixes += 1
+            rate = base * (drift > 0 ? 0.98 : 1.02)
+        } else if correcting, abs(gap) < 0.02 || (gap > 0) != (player.rate < base) {
             correcting = false
+            rate = base
+        } else if !correcting {
+            rate = base
         }
-        let adjust = correcting ? min(max(-gap * 0.4, -0.03), 0.03) : 0
-        let rate = Float(sync.rate * (1 + adjust))
-        if abs(player.rate - rate) > 0.002 { player.rate = rate }
+        if player.rate != rate { player.rate = rate }
         state = .playing
+        report(drift)
+    }
+
+    private func report(_ drift: Double) {
+        guard Date().timeIntervalSince(lastDiagnosticsAt) >= 1 else { return }
+        lastDiagnosticsAt = Date()
+        diagnostics = String(format: "%+.0f ms · %d speed fixes · %d restarts", drift * 1000, speedFixes, restarts)
     }
 
     /// Pause, load a moment ahead of the TV, then start exactly when the TV gets there.
@@ -263,6 +301,8 @@ final class PFPrivateListener: ObservableObject {
         guard !resyncing, let item = player.currentItem else { return }
         resyncing = true
         correcting = false
+        recentGaps = []
+        restarts += 1
         resyncGeneration += 1
         let generation = resyncGeneration
         player.pause()
@@ -309,6 +349,7 @@ final class PFPrivateListener: ObservableObject {
         // How long until the TV reaches the loaded spot. Too late already: start from where the TV is now.
         let wait = (start - target(now)) / now.rate
         let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        started = true
         if wait > 0.02 {
             let hostStart = CMTimeAdd(hostNow, CMTime(seconds: wait, preferredTimescale: 1_000_000_000))
             player.setRate(Float(now.rate), time: .invalid, atHostTime: hostStart)

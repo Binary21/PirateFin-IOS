@@ -499,6 +499,14 @@ private struct PFNudgeControl: View {
             }
             .font(.caption2)
             .foregroundStyle(PFColor.muted)
+
+            if !listener.diagnostics.isEmpty {
+                Text(listener.diagnostics)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(PFColor.muted)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 2)
+            }
         }
         .padding(14)
         .background(PFColor.raised, in: RoundedRectangle(cornerRadius: 12))
