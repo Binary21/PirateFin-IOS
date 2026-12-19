@@ -146,7 +146,7 @@ final class PFRemoteModel: ObservableObject {
         haptics.impactOccurred()
         var query: [(String, String?)] = []
         if let seekTicks { query.append(("seekPositionTicks", "\(seekTicks)")) }
-        let request = Request<Void>(path: "/Sessions/\(selected.sessionId)/Playing/\(command)", method: "POST", query: query)
+        let request = Request<Void>(path: "/Sessions/\(session?.id ?? selected.sessionId)/Playing/\(command)", method: "POST", query: query)
         Task {
             _ = try? await api.client.send(request)
             try? await Task.sleep(for: .milliseconds(400))
@@ -164,7 +164,7 @@ final class PFRemoteModel: ObservableObject {
         guard let selected else { return }
         let name = type == "Audio" ? "SetAudioStreamIndex" : "SetSubtitleStreamIndex"
         let request = Request<Void>(
-            path: "/Sessions/\(selected.sessionId)/Command",
+            path: "/Sessions/\(session?.id ?? selected.sessionId)/Command",
             method: "POST",
             body: PFGeneralCommand(name: name, arguments: ["Index": "\(index)"])
         )
@@ -215,12 +215,11 @@ final class PFRemoteModel: ObservableObject {
     // MARK: Socket
 
     private func handle(_ message: PFRemoteSocket.Incoming) {
+        // The server sends only the followed TV's messages; their session id can be the TV's other session.
         switch message {
         case let .input(value):
-            guard value.sessionId == nil || value.sessionId == selected?.sessionId else { return }
             input = value
         case let .listeners(value):
-            guard value.sessionId == selected?.sessionId else { return }
             listeners = value
         case let .sync(value):
             listener?.received(value)
