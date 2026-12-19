@@ -44,6 +44,12 @@ struct SettingsView: View {
     var body: some View {
         Form(image: .jellyfinBlobBlue) {
             serverSection
+            #if os(iOS)
+            // PirateFin: admin accounts only (the section hides itself for everyone else).
+            if let userSession = userSessionManager.currentSession {
+                PFRemoteAccessSection(client: userSession.client)
+            }
+            #endif
             customizeSection
             diagnosticsSection
         }
