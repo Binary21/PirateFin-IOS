@@ -124,7 +124,7 @@ final class PFPrivateListener: ObservableObject {
             URLQueryItem(name: "BreakOnNonKeyFrames", value: "false"),
             URLQueryItem(name: "DeviceId", value: deviceID),
             URLQueryItem(name: "PlaySessionId", value: playSessionID),
-            URLQueryItem(name: "api_key", value: api.accessToken),
+            URLQueryItem(name: "ApiKey", value: api.accessToken),
         ]
         if let source = sync.mediaSourceId {
             query.append(URLQueryItem(name: "MediaSourceId", value: source))

@@ -159,7 +159,7 @@ struct PFHomeAPI {
     func trailerURL(trailerID: String) -> URL? {
         url("/Videos/\(trailerID)/stream.mp4", [
             URLQueryItem(name: "Static", value: "true"),
-            URLQueryItem(name: "api_key", value: accessToken),
+            URLQueryItem(name: "ApiKey", value: accessToken),
         ])
     }
 
