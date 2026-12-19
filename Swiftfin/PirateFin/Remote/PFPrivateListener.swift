@@ -2,9 +2,13 @@
 // PirateFin for iOS. Private listening: the TV keeps the picture, this phone plays the sound in sync.
 //
 // The TV sends its position about once a second through the server, which stamps each with its clock. The phone lines
-// its clock up with the server's (ping / pong, keeping the quickest answer), works out where the TV is now, and keeps
-// its own player there: a big gap is a seek, a small one is closed by playing up to 5% faster or slower. The sync
-// slider moves the phone's sound earlier or later by up to half a second; headphone delay (Bluetooth) is allowed for.
+// its clock up with the server's (ping / pong, keeping the quickest answer) and works out where the TV is now.
+//
+// A report can only arrive late, never early, so of the last few reports the one that puts the TV furthest along is
+// the truest; using it keeps the estimate steady instead of jumping with every network hiccup. A big gap is closed by
+// pausing, loading a moment ahead of the TV and starting exactly when the TV gets there (no chasing). A small one is
+// closed by playing up to 3% faster or slower, only once it is over 60 ms, and the speed is left alone otherwise.
+// The sync slider moves the phone's sound earlier or later by up to half a second; headphone delay is allowed for.
 //
 
 import AVFoundation
@@ -41,11 +45,22 @@ final class PFPrivateListener: ObservableObject {
     private var bestRoundTripMs = Double.infinity
     private var lastSeekAt = Date.distantPast
 
+    /// Recent reports as "position minus server time" (ms); the largest is the least delayed.
+    private var anchors: [Double] = []
+    private var anchorsKey: String?
+    private var lowAnchors = 0
+    private var resyncing = false
+    private var resyncGeneration = 0
+    private var lastResyncAt = Date.distantPast
+    private var correcting = false
+    private var holdUntil = Date.distantPast
+
     init(api: PFHomeAPI, deviceID: String) {
         self.api = api
         self.deviceID = deviceID
         self.nudgeMs = UserDefaults.standard.double(forKey: Self.nudgeKey)
-        player.automaticallyWaitsToMinimizeStalling = true
+        // Needed to start at an exact moment (setRate(_:time:atHostTime:)); stalls are caught by correct().
+        player.automaticallyWaitsToMinimizeStalling = false
     }
 
     func start() {
@@ -68,6 +83,9 @@ final class PFPrivateListener: ObservableObject {
         player.replaceCurrentItem(with: nil)
         loadedKey = nil
         latest = nil
+        anchors = []
+        resyncGeneration += 1
+        resyncing = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -85,6 +103,36 @@ final class PFPrivateListener: ObservableObject {
         if key != loadedKey {
             load(sync, key: key)
         }
+        remember(sync, key: key)
+    }
+
+    /// Keeps the last few playing reports. A TV seek (or pause, speed or title change) starts afresh.
+    private func remember(_ sync: PFListenSync, key: String) {
+        guard !sync.isPaused else {
+            anchors = []
+            anchorsKey = nil
+            return
+        }
+        let anchor = Double(sync.positionTicks) / 10000 - Double(sync.serverTimeMs) * sync.rate
+        let runKey = "\(key)|\(sync.rate)"
+        if runKey != anchorsKey {
+            anchors = []
+            anchorsKey = runKey
+        }
+        if let best = anchors.max() {
+            let difference = anchor - best
+            if difference > 700 {
+                // Further along than any delay explains: the TV skipped forward.
+                anchors = []
+            } else if difference < -700 {
+                // Behind: one late report, or the TV skipped back. A big drop or two in a row is a skip.
+                lowAnchors += 1
+                if difference < -3000 || lowAnchors >= 2 { anchors = [] } else { return }
+            }
+        }
+        lowAnchors = 0
+        anchors.append(anchor)
+        if anchors.count > 8 { anchors.removeFirst(anchors.count - 8) }
     }
 
     func pong(_ pong: PFTimePong) {
@@ -105,10 +153,15 @@ final class PFPrivateListener: ObservableObject {
         guard let url = audioURL(sync) else { return }
         loadedKey = key
         let item = AVPlayerItem(url: url)
-        item.audioTimePitchAlgorithm = .timeDomain
+        // Best quality for the small speed changes that keep it in sync.
+        item.audioTimePitchAlgorithm = .spectral
+        item.preferredForwardBufferDuration = 30
+        resyncGeneration += 1
+        resyncing = false
+        lastResyncAt = .distantPast
+        player.pause()
         player.replaceCurrentItem(with: item)
         state = .starting
-        seek(to: target(sync))
     }
 
     /// The item's sound on its own as HLS (AAC stereo), the TV's audio track, transcoded by the server.
@@ -136,60 +189,136 @@ final class PFPrivateListener: ObservableObject {
         return components?.url
     }
 
-    /// Where the phone's player should be now, in seconds.
-    private func target(_ sync: PFListenSync) -> Double {
-        let serverNow = Date().timeIntervalSince1970 * 1000 + clockOffsetMs
-        var seconds = Double(sync.positionTicks) / 10_000_000
+    /// Where the phone's player should be, in seconds, `ahead` seconds from now.
+    private func target(_ sync: PFListenSync, ahead: Double = 0) -> Double {
+        let serverNow = Date().timeIntervalSince1970 * 1000 + clockOffsetMs + ahead * 1000
+        var milliseconds = Double(sync.positionTicks) / 10000
         if !sync.isPaused {
-            seconds += max(0, serverNow - Double(sync.serverTimeMs)) / 1000 * sync.rate
+            if let best = anchors.max() {
+                milliseconds = best + serverNow * sync.rate
+            } else {
+                milliseconds += max(0, serverNow - Double(sync.serverTimeMs)) * sync.rate
+            }
         }
         // Sound arrives late through the headphones: play that much ahead. The slider moves it further.
         let outputLatency = AVAudioSession.sharedInstance().outputLatency
-        return seconds + outputLatency - nudgeMs / 1000
+        return milliseconds / 1000 + outputLatency - nudgeMs / 1000
     }
 
     private func correct() {
-        guard let sync = latest, !sync.stopped, player.currentItem != nil else { return }
+        guard let sync = latest, !sync.stopped, let item = player.currentItem else { return }
+        if item.status == .failed {
+            state = .waiting("Couldn't load the TV's sound")
+            return
+        }
         // No word from the TV for a while: hold.
         if Date().timeIntervalSince(latestArrivedAt) > 5 {
             player.pause()
             state = .waiting("Waiting for the TV…")
             return
         }
+        if resyncing {
+            if case .waiting = state {} else { state = .starting }
+            return
+        }
+        // A start is booked for an exact moment: touching the speed now would start it early.
+        if Date() < holdUntil, !sync.isPaused { return }
 
         let want = max(0, target(sync))
         let have = player.currentTime().seconds
         let gap = have.isFinite ? have - want : .infinity
 
         if sync.isPaused {
-            player.pause()
-            if abs(gap) > 0.3 { seek(to: want) }
+            if player.rate != 0 { player.pause() }
+            if abs(gap) > 0.3, item.status == .readyToPlay, Date().timeIntervalSince(lastSeekAt) > 1 {
+                lastSeekAt = Date()
+                player.seek(to: CMTime(seconds: want, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
             state = .playing
             return
         }
 
-        if abs(gap) > 0.6 {
-            // A seek takes a moment to settle; don't chase it.
-            if Date().timeIntervalSince(lastSeekAt) > 2 { seek(to: want) }
-            player.playImmediately(atRate: Float(sync.rate))
-        } else if abs(gap) > 0.04 {
-            // Ahead: slower; behind: faster (at most 5%).
-            let adjust = min(max(-gap * 0.5, -0.05), 0.05)
-            player.rate = Float(sync.rate * (1 + adjust))
-        } else {
-            player.rate = Float(sync.rate)
+        // Not started yet, stalled, or well out: line up afresh (not more than every 3 s).
+        if player.rate == 0 || abs(gap) > 0.75 {
+            if Date().timeIntervalSince(lastResyncAt) > 3 || player.rate == 0 {
+                resync()
+                return
+            }
         }
 
-        if player.timeControlStatus == .playing {
-            state = .playing
-        } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
-            state = .starting
+        // Small drift: lean on the speed, only past 60 ms, until within 15 ms.
+        if abs(gap) > 0.06 {
+            correcting = true
+        } else if abs(gap) < 0.015 {
+            correcting = false
+        }
+        let adjust = correcting ? min(max(-gap * 0.4, -0.03), 0.03) : 0
+        let rate = Float(sync.rate * (1 + adjust))
+        if abs(player.rate - rate) > 0.002 { player.rate = rate }
+        state = .playing
+    }
+
+    /// Pause, load a moment ahead of the TV, then start exactly when the TV gets there.
+    private func resync() {
+        guard !resyncing, let item = player.currentItem else { return }
+        resyncing = true
+        correcting = false
+        resyncGeneration += 1
+        let generation = resyncGeneration
+        player.pause()
+        state = .starting
+        Task { [weak self] in
+            await self?.runResync(item: item, generation: generation)
         }
     }
 
-    private func seek(to seconds: Double) {
+    private func runResync(item: AVPlayerItem, generation: Int) async {
+        defer {
+            if generation == resyncGeneration {
+                resyncing = false
+                lastResyncAt = Date()
+            }
+        }
+        // Wait for the stream to open (up to 15 s).
+        var tries = 0
+        while item.status == .unknown || player.status == .unknown, tries < 60 {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard generation == resyncGeneration else { return }
+            tries += 1
+        }
+        if item.status == .failed || player.status == .failed {
+            state = .waiting("Couldn't load the TV's sound")
+            return
+        }
+        guard item.status == .readyToPlay, player.status == .readyToPlay,
+              let sync = latest, !sync.stopped, !sync.isPaused else { return }
+
+        // Loading takes a moment: aim a second ahead so the phone waits for the TV, not the other way round.
+        let lead = 1.0
+        let start = max(0, target(sync, ahead: lead))
         lastSeekAt = Date()
-        let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
-        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        let seeked = await player.seek(
+            to: CMTime(seconds: start, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+        guard seeked, generation == resyncGeneration, player.currentItem === item else { return }
+        _ = await player.preroll(atRate: Float(sync.rate))
+        guard generation == resyncGeneration, player.currentItem === item, let now = latest, !now.isPaused else { return }
+
+        // How long until the TV reaches the loaded spot. Too late already: start from where the TV is now.
+        let wait = (start - target(now)) / now.rate
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        if wait > 0.02 {
+            let hostStart = CMTimeAdd(hostNow, CMTime(seconds: wait, preferredTimescale: 1_000_000_000))
+            player.setRate(Float(now.rate), time: .invalid, atHostTime: hostStart)
+            holdUntil = Date().addingTimeInterval(wait + 0.3)
+        } else {
+            let soon = 0.1
+            let hostStart = CMTimeAdd(hostNow, CMTime(seconds: soon, preferredTimescale: 1_000_000_000))
+            let at = CMTime(seconds: max(0, target(now, ahead: soon)), preferredTimescale: 600)
+            player.setRate(Float(now.rate), time: at, atHostTime: hostStart)
+            holdUntil = Date().addingTimeInterval(soon + 0.3)
+        }
     }
 }
