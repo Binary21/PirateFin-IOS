@@ -104,7 +104,8 @@ final class PFRemoteModel: ObservableObject {
                 method: "GET",
                 query: [("deviceId", selected.deviceId)]
             )).value
-            session = sessions?.first
+            // A device can have more than one session (an older one left over): take the one playing.
+            session = sessions?.first { $0.nowPlaying != nil } ?? sessions?.first
             sessionReadAt = Date()
         } else {
             session = nil

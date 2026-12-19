@@ -211,8 +211,6 @@ struct PFRemoteScreen: View {
                     .overlay(Capsule().stroke(model.isListening ? Color.clear : Color(white: 0.27), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .disabled(model.session?.nowPlaying == nil && !model.isListening)
-            .opacity(model.session?.nowPlaying == nil && !model.isListening ? 0.5 : 1)
         }
     }
 
