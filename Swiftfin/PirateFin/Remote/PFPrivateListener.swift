@@ -6,9 +6,10 @@
 //
 // A report can only arrive late, never early, so of the last few reports the one that puts the TV furthest along is
 // the truest; using it keeps the estimate steady instead of jumping with every network hiccup. A big gap is closed by
-// pausing, loading a moment ahead of the TV and starting exactly when the TV gets there (no chasing). A small one is
-// closed by playing up to 3% faster or slower, only once it is over 60 ms, and the speed is left alone otherwise.
-// The sync slider moves the phone's sound earlier or later by up to half a second; headphone delay is allowed for.
+// pausing, loading a moment ahead of the TV and starting exactly when the TV gets there (no chasing). A small one, over
+// 25 ms, is closed by playing up to 2% faster or slower. The sound is MP4 (fMP4) HLS: AAC in TS segments clicks and
+// wobbles on iPhone even though the player runs smoothly (found 2026-12-19). The sync slider moves the phone's sound
+// earlier or later by up to half a second, remembered per output (speaker, Bluetooth…); headphone delay is allowed for.
 //
 
 import AVFoundation
@@ -25,12 +26,36 @@ final class PFPrivateListener: ObservableObject {
 
     @Published
     private(set) var state: State = .starting
+    /// The sync slider, remembered separately for each kind of output (speaker, Bluetooth, wired, AirPlay).
     @Published
     var nudgeMs: Double {
-        didSet { UserDefaults.standard.set(nudgeMs, forKey: Self.nudgeKey) }
+        didSet { UserDefaults.standard.set(nudgeMs, forKey: Self.nudgeKey(output)) }
     }
 
-    private static let nudgeKey = "pf.remote.listenNudgeMs"
+    /// Where the sound is going now, for the panel ("Bluetooth", "Phone speaker", …).
+    @Published
+    private(set) var output: String
+
+    private static let oldNudgeKey = "pf.remote.listenNudgeMs"
+
+    private static func nudgeKey(_ output: String) -> String {
+        "pf.remote.listenNudgeMs.\(output)"
+    }
+
+    private static func savedNudge(_ output: String) -> Double {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: nudgeKey(output)) != nil { return defaults.double(forKey: nudgeKey(output)) }
+        return defaults.double(forKey: oldNudgeKey)
+    }
+
+    private static func currentOutput() -> String {
+        let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        if ports.contains(where: { ([.bluetoothA2DP, .bluetoothLE, .bluetoothHFP] as [AVAudioSession.Port]).contains($0) }) { return "Bluetooth" }
+        if ports.contains(where: { ([.headphones, .usbAudio, .lineOut] as [AVAudioSession.Port]).contains($0) }) { return "Wired" }
+        if ports.contains(.airPlay) { return "AirPlay" }
+        if ports.contains(.HDMI) { return "HDMI" }
+        return "Phone speaker"
+    }
 
     private let api: PFHomeAPI
     private let deviceID: String
@@ -66,35 +91,14 @@ final class PFPrivateListener: ObservableObject {
     private var restarts = 0
     private var lastDiagnosticsAt = Date.distantPast
 
-    /// Stream format to try: MP4 pieces (what the app's own player uses) or TS. Changing it reloads the sound.
-    @Published
-    var useTS: Bool {
-        didSet {
-            UserDefaults.standard.set(useTS, forKey: Self.tsKey)
-            if useTS != oldValue { loadedKey = nil }
-        }
-    }
-
-    private static let tsKey = "pf.remote.listenTS"
-
-    // Trouble-shooting log, sent to the server's log folder every 30 s while listening (upload_*.log).
-    private var logLines: [String] = []
-    private var lastUploadAt = Date()
-    private var lastTick: (host: Double, item: Double)?
-    private var observers: [NSObjectProtocol] = []
-    private var itemObservers: [NSObjectProtocol] = []
-    private var statusObservation: NSKeyValueObservation?
-    private static let logTime: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        return formatter
-    }()
+    private var routeObserver: NSObjectProtocol?
 
     init(api: PFHomeAPI, deviceID: String) {
         self.api = api
         self.deviceID = deviceID
-        self.nudgeMs = UserDefaults.standard.double(forKey: Self.nudgeKey)
-        self.useTS = UserDefaults.standard.bool(forKey: Self.tsKey)
+        let output = Self.currentOutput()
+        self.output = output
+        self.nudgeMs = Self.savedNudge(output)
         // Needed to start at an exact moment (setRate(_:time:atHostTime:)); stalls are caught by correct().
         player.automaticallyWaitsToMinimizeStalling = false
     }
@@ -103,13 +107,18 @@ final class PFPrivateListener: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         state = .starting
-        watchPlayer()
-        log("start route=\(route()) latency=\(Int(AVAudioSession.sharedInstance().outputLatency * 1000))ms")
+        outputChanged()
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.outputChanged() }
+        }
         loop?.cancel()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 self?.correct()
-                self?.tick()
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -118,13 +127,8 @@ final class PFPrivateListener: ObservableObject {
     func stop() {
         loop?.cancel()
         loop = nil
-        log("stop")
-        uploadLog()
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-        observers = []
-        itemObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        itemObservers = []
-        statusObservation = nil
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        routeObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         loadedKey = nil
@@ -138,14 +142,6 @@ final class PFPrivateListener: ObservableObject {
     // MARK: From the socket
 
     func received(_ sync: PFListenSync) {
-        let anchor = Double(sync.positionTicks) / 10000 - Double(sync.serverTimeMs) * sync.rate
-        log(String(
-            format: "tv pos=%.3f paused=%d rate=%.2f anchorVsBest=%+.0fms",
-            Double(sync.positionTicks) / 10_000_000,
-            sync.isPaused ? 1 : 0,
-            sync.rate,
-            anchors.max().map { anchor - $0 } ?? 0
-        ))
         latest = sync
         latestArrivedAt = Date()
         if sync.stopped {
@@ -220,8 +216,6 @@ final class PFPrivateListener: ObservableObject {
         lastResyncAt = .distantPast
         player.pause()
         player.replaceCurrentItem(with: item)
-        watchItem(item)
-        log("load \(useTS ? "ts" : "mp4") item=\(sync.itemId) audio=\(sync.audioStreamIndex ?? -1)")
         state = .starting
     }
 
@@ -234,7 +228,7 @@ final class PFPrivateListener: ObservableObject {
             URLQueryItem(name: "AudioCodec", value: "aac"),
             URLQueryItem(name: "TranscodingMaxAudioChannels", value: "2"),
             URLQueryItem(name: "AudioBitRate", value: "192000"),
-            URLQueryItem(name: "SegmentContainer", value: useTS ? "ts" : "mp4"),
+            URLQueryItem(name: "SegmentContainer", value: "mp4"),
             URLQueryItem(name: "BreakOnNonKeyFrames", value: "false"),
             URLQueryItem(name: "DeviceId", value: deviceID),
             URLQueryItem(name: "PlaySessionId", value: playSessionID),
@@ -316,22 +310,21 @@ final class PFPrivateListener: ObservableObject {
         if recentGaps.count > 4 { recentGaps.removeFirst(recentGaps.count - 4) }
         let drift = recentGaps.sorted()[recentGaps.count / 2]
 
-        // Every speed change makes iOS restart its sound briefly (a click), so: one change to a fixed 2% when over
-        // 80 ms out, and one change back once within 20 ms. Nothing in between.
+        // Over 25 ms out: play a little faster or slower (0.5% steps, at most 2%) until within 8 ms or past it.
         let base = Float(sync.rate)
-        var rate = player.rate
-        if !correcting, abs(drift) > 0.08 {
+        var rate = base
+        if !correcting, abs(drift) > 0.025 {
             correcting = true
             speedFixes += 1
-            rate = base * (drift > 0 ? 0.98 : 1.02)
-        } else if correcting, abs(gap) < 0.02 || (gap > 0) != (player.rate < base) {
+        } else if correcting, abs(drift) < 0.008 || (drift > 0) != (player.rate < base) && player.rate != base {
             correcting = false
-            rate = base
-        } else if !correcting {
-            rate = base
+        }
+        if correcting {
+            let step = (min(max(-drift * 0.25, -0.02), 0.02) / 0.005).rounded() * 0.005
+            let nudge = step == 0 ? (drift > 0 ? -0.005 : 0.005) : step
+            rate = base * Float(1 + nudge)
         }
         if player.rate != rate {
-            log(String(format: "speed %.3f drift=%+.0fms", rate, drift * 1000))
             player.rate = rate
         }
         state = .playing
@@ -351,7 +344,6 @@ final class PFPrivateListener: ObservableObject {
         correcting = false
         recentGaps = []
         restarts += 1
-        log("restart rate=\(player.rate) status=\(item.status.rawValue)")
         resyncGeneration += 1
         let generation = resyncGeneration
         player.pause()
@@ -399,7 +391,6 @@ final class PFPrivateListener: ObservableObject {
         let wait = (start - target(now)) / now.rate
         let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
         started = true
-        log(String(format: "restart seek=%.3f wait=%.3f", start, wait))
         if wait > 0.02 {
             let hostStart = CMTimeAdd(hostNow, CMTime(seconds: wait, preferredTimescale: 1_000_000_000))
             player.setRate(Float(now.rate), time: .invalid, atHostTime: hostStart)
@@ -413,109 +404,11 @@ final class PFPrivateListener: ObservableObject {
         }
     }
 
-    // MARK: Trouble-shooting log
-
-    private func log(_ line: String) {
-        logLines.append("\(Self.logTime.string(from: Date())) \(line)")
-        if logLines.count > 3000 { logLines.removeFirst(1000) }
-    }
-
-    /// Every 250 ms: how far off, how fast the sound really moved against the clock, how much is loaded ahead.
-    private func tick() {
-        let host = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-        let itemTime = player.currentTime().seconds
-        var advance = ""
-        if let last = lastTick, itemTime.isFinite, last.item.isFinite {
-            advance = String(format: " moved=%.3f/%.3f", itemTime - last.item, host - last.host)
-        }
-        lastTick = (host, itemTime)
-
-        var ahead = 0.0
-        if let item = player.currentItem, itemTime.isFinite {
-            for range in item.loadedTimeRanges.map(\.timeRangeValue) where range.containsTime(player.currentTime()) {
-                ahead = range.end.seconds - itemTime
-            }
-        }
-        let gap = latest.map { itemTime - max(0, target($0)) } ?? 0
-        let status = switch player.timeControlStatus {
-        case .paused: "paused"
-        case .playing: "playing"
-        case .waitingToPlayAtSpecifiedRate: "waiting(\(player.reasonForWaitingToPlay?.rawValue ?? "-"))"
-        @unknown default: "?"
-        }
-        log(String(format: "tick t=%.3f gap=%+.0fms rate=%.3f buf=%.1fs ", itemTime, gap * 1000, player.rate, ahead) + status + advance)
-
-        if Date().timeIntervalSince(lastUploadAt) >= 30 { uploadLog() }
-    }
-
-    private func route() -> String {
-        AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue)" }.joined(separator: ",")
-    }
-
-    private func watchPlayer() {
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-        let center = NotificationCenter.default
-        observers = [
-            center.addObserver(forName: AVPlayer.rateDidChangeNotification, object: player, queue: .main) { [weak self] note in
-                let reason = (note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? AVPlayer.RateDidChangeReason)?.rawValue ?? "-"
-                MainActor.assumeIsolated { self?.log("rateChanged to=\(self?.player.rate ?? -1) reason=\(reason)") }
-            },
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
-                MainActor.assumeIsolated { self?.log("interruption type=\(type)") }
-            },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 99
-                MainActor.assumeIsolated { self?.log("routeChange reason=\(reason) now=\(self?.route() ?? "")") }
-            },
-            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.log("mediaServicesReset") }
-            },
-        ]
-        statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            let status = player.timeControlStatus.rawValue
-            let reason = player.reasonForWaitingToPlay?.rawValue ?? "-"
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.log("timeControl=\(status) waitReason=\(reason)") }
-            }
-        }
-    }
-
-    private func watchItem(_ item: AVPlayerItem) {
-        itemObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        let center = NotificationCenter.default
-        itemObservers = [
-            center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.log("STALLED") }
-            },
-            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] note in
-                let error = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "-"
-                MainActor.assumeIsolated { self?.log("FAILED \(error)") }
-            },
-            center.addObserver(forName: AVPlayerItem.newErrorLogEntryNotification, object: item, queue: .main) { [weak item, weak self] _ in
-                let event = item?.errorLog()?.events.last
-                let line = "errorLog status=\(event?.errorStatusCode ?? 0) \(event?.errorDomain ?? "") \(event?.errorComment ?? "") uri=\(event?.uri?.components(separatedBy: "?").first ?? "")"
-                MainActor.assumeIsolated { self?.log(line) }
-            },
-            center.addObserver(forName: AVPlayerItem.newAccessLogEntryNotification, object: item, queue: .main) { [weak item, weak self] _ in
-                guard let event = item?.accessLog()?.events.last else { return }
-                let line = "accessLog stalls=\(event.numberOfStalls) segments=\(event.numberOfMediaRequests) bitrate=\(Int(event.indicatedBitrate)) observed=\(Int(event.observedBitrate))"
-                MainActor.assumeIsolated { self?.log(line) }
-            },
-        ]
-    }
-
-    /// Sends the log to the server's log folder (Jellyfin's client log upload).
-    private func uploadLog() {
-        lastUploadAt = Date()
-        guard !logLines.isEmpty else { return }
-        let text = "PirateFin private listening log (\(route()))\n" + logLines.joined(separator: "\n") + "\n"
-        logLines = []
-        var request = URLRequest(url: api.client.configuration.url.appendingPathComponent("ClientLog/Document"))
-        request.httpMethod = "POST"
-        request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
-        request.setValue("MediaBrowser Token=\"\(api.accessToken)\"", forHTTPHeaderField: "Authorization")
-        request.httpBody = Data(text.utf8)
-        URLSession.shared.dataTask(with: request).resume()
+    /// Headphones in or out: use that output's own sync setting.
+    private func outputChanged() {
+        let now = Self.currentOutput()
+        guard now != output else { return }
+        output = now
+        nudgeMs = Self.savedNudge(now)
     }
 }

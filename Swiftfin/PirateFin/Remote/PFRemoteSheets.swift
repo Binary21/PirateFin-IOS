@@ -472,7 +472,7 @@ private struct PFNudgeControl: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("Sync")
+                Text("Sync · \(listener.output)")
                     .font(.footnote.weight(.semibold))
                 Spacer()
                 Text(label)
@@ -507,14 +507,6 @@ private struct PFNudgeControl: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 2)
             }
-
-            // Trying out which stream plays cleanly; changing it reloads the sound.
-            Picker("Stream", selection: $listener.useTS) {
-                Text("MP4 stream").tag(false)
-                Text("TS stream").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .padding(.top, 4)
         }
         .padding(14)
         .background(PFColor.raised, in: RoundedRectangle(cornerRadius: 12))
