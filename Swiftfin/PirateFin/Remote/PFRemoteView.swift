@@ -96,7 +96,7 @@ struct PFRemoteScreen: View {
         }
         .sheet(isPresented: $showListening) {
             PFRemoteListening(model: model) { showListening = false }
-                .presentationDetents([.height(520)])
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
     }

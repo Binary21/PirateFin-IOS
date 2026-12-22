@@ -11,6 +11,13 @@
 // wobbles on iPhone even though the player runs smoothly (found 2026-12-19). The sync slider moves the phone's sound
 // earlier or later by up to half a second, remembered per output (speaker, Bluetooth…); headphone delay is allowed for.
 //
+// Test settings (2026-12-22, to find the glitches one difference at a time; see PFListenSettings):
+// - Player: AVPlayer or mpv (no picture).
+// - Stream: converted (stereo AAC HLS) or the original file untouched (picture and all, which the phone throws away).
+// - Timing: follow the TV (above), or phone: line up once, then play on the phone's own clock with no speed fixes and
+//   no restarts, like a normal video. It lines up again after a TV pause, skip, speed or title change, a stall, a
+//   sync-slider change, or "Re-sync now".
+//
 
 import AVFoundation
 import Foundation
@@ -29,12 +36,47 @@ final class PFPrivateListener: ObservableObject {
     /// The sync slider, remembered separately for each kind of output (speaker, Bluetooth, wired, AirPlay).
     @Published
     var nudgeMs: Double {
-        didSet { UserDefaults.standard.set(nudgeMs, forKey: Self.nudgeKey(output)) }
+        didSet {
+            UserDefaults.standard.set(nudgeMs, forKey: Self.nudgeKey(output))
+            // On phone timing nothing follows the TV once lined up: line up again with the new setting.
+            lockedIn = false
+        }
     }
 
     /// Where the sound is going now, for the panel ("Bluetooth", "Phone speaker", …).
     @Published
     private(set) var output: String
+
+    // MARK: Test settings
+
+    @Published
+    var playerChoice: PFListenSettings.Player {
+        didSet {
+            guard playerChoice != oldValue else { return }
+            PFListenSettings.player = playerChoice
+            reloadEngine()
+        }
+    }
+
+    @Published
+    var streamChoice: PFListenSettings.Stream {
+        didSet {
+            guard streamChoice != oldValue else { return }
+            PFListenSettings.stream = streamChoice
+            reloadEngine()
+        }
+    }
+
+    @Published
+    var timingChoice: PFListenSettings.Timing {
+        didSet {
+            guard timingChoice != oldValue else { return }
+            PFListenSettings.timing = timingChoice
+            lockedIn = false
+            correcting = false
+            recentGaps = []
+        }
+    }
 
     private static let oldNudgeKey = "pf.remote.listenNudgeMs"
 
@@ -57,9 +99,16 @@ final class PFPrivateListener: ObservableObject {
         return "Phone speaker"
     }
 
+    private static func makeEngine(_ choice: PFListenSettings.Player) -> any PFListenEngine {
+        switch choice {
+        case .avPlayer: PFAVListenEngine()
+        case .mpv: PFMPVListenEngine()
+        }
+    }
+
     private let api: PFHomeAPI
     private let deviceID: String
-    private let player = AVPlayer()
+    private var engine: any PFListenEngine
     private let playSessionID = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     private var loop: Task<Void, Never>?
 
@@ -84,6 +133,16 @@ final class PFPrivateListener: ObservableObject {
     private var clockSettled = false
     private var started = false
 
+    /// Phone timing: lined up and now running on the phone's own clock.
+    private var lockedIn = false {
+        didSet { if oldValue, !lockedIn { lineUpSince = Date() } }
+    }
+    private var lockedAt = Date.distantPast
+    /// When lining up began (a start, or being let go of): after 8 s it settles for what it has.
+    private var lineUpSince = Date()
+    /// The TV skipped, changed speed or title: on phone timing, line up again.
+    private var tvJumped = false
+
     /// What the phone is doing, for the sync panel: how far off it is, speed fixes and restarts so far.
     @Published
     private(set) var diagnostics = ""
@@ -99,13 +158,18 @@ final class PFPrivateListener: ObservableObject {
         let output = Self.currentOutput()
         self.output = output
         self.nudgeMs = Self.savedNudge(output)
-        // Needed to start at an exact moment (setRate(_:time:atHostTime:)); stalls are caught by correct().
-        player.automaticallyWaitsToMinimizeStalling = false
+        let player = PFListenSettings.player
+        self.playerChoice = player
+        self.streamChoice = PFListenSettings.stream
+        self.timingChoice = PFListenSettings.timing
+        self.engine = Self.makeEngine(player)
     }
 
     func start() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setSupportsMultichannelContent(true)
+        try? session.setActive(true)
         state = .starting
         outputChanged()
         routeObserver = NotificationCenter.default.addObserver(
@@ -129,8 +193,7 @@ final class PFPrivateListener: ObservableObject {
         loop = nil
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
         routeObserver = nil
-        player.pause()
-        player.replaceCurrentItem(with: nil)
+        engine.clear()
         loadedKey = nil
         latest = nil
         anchors = []
@@ -139,13 +202,38 @@ final class PFPrivateListener: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// Line up with the TV again now (the panel's "Re-sync now").
+    func resyncNow() {
+        lockedIn = false
+        lastResyncAt = .distantPast
+        resync()
+    }
+
+    /// A different player or stream: start the sound again with it.
+    private func reloadEngine() {
+        engine.clear()
+        engine = Self.makeEngine(playerChoice)
+        loadedKey = nil
+        resyncGeneration += 1
+        resyncing = false
+        correcting = false
+        recentGaps = []
+        lockedIn = false
+        speedFixes = 0
+        restarts = 0
+        diagnostics = ""
+        if let latest, !latest.stopped {
+            received(latest)
+        }
+    }
+
     // MARK: From the socket
 
     func received(_ sync: PFListenSync) {
         latest = sync
         latestArrivedAt = Date()
         if sync.stopped {
-            player.pause()
+            engine.pause()
             state = .waiting("Nothing is playing on the TV")
             return
         }
@@ -168,16 +256,23 @@ final class PFPrivateListener: ObservableObject {
         if runKey != anchorsKey {
             anchors = []
             anchorsKey = runKey
+            tvJumped = true
         }
         if let best = anchors.max() {
             let difference = anchor - best
             if difference > 700 {
                 // Further along than any delay explains: the TV skipped forward.
                 anchors = []
+                tvJumped = true
             } else if difference < -700 {
                 // Behind: one late report, or the TV skipped back. A big drop or two in a row is a skip.
                 lowAnchors += 1
-                if difference < -3000 || lowAnchors >= 2 { anchors = [] } else { return }
+                if difference < -3000 || lowAnchors >= 2 {
+                    anchors = []
+                    tvJumped = true
+                } else {
+                    return
+                }
             }
         }
         lowAnchors = 0
@@ -207,29 +302,26 @@ final class PFPrivateListener: ObservableObject {
     private func load(_ sync: PFListenSync, key: String) {
         guard let url = audioURL(sync) else { return }
         loadedKey = key
-        let item = AVPlayerItem(url: url)
-        // Best quality for the small speed changes that keep it in sync.
-        item.audioTimePitchAlgorithm = .spectral
-        item.preferredForwardBufferDuration = 30
         resyncGeneration += 1
         resyncing = false
         lastResyncAt = .distantPast
-        player.pause()
-        player.replaceCurrentItem(with: item)
+        engine.pause()
         state = .starting
+        let engine = engine
+        if streamChoice == .original, playerChoice == .mpv, sync.audioStreamIndex != nil {
+            // The whole file has every audio track: find which one the TV plays, then open it.
+            Task { [weak self] in
+                let track = await self?.mpvAudioTrack(sync)
+                guard let self, self.loadedKey == key, self.engine === engine else { return }
+                engine.load(url, audioMpvTrack: track)
+            }
+        } else {
+            engine.load(url, audioMpvTrack: nil)
+        }
     }
 
-    /// The item's sound on its own as HLS (AAC stereo), the TV's audio track, transcoded by the server.
     private func audioURL(_ sync: PFListenSync) -> URL? {
-        var components = URLComponents(url: api.client.configuration.url, resolvingAgainstBaseURL: false)
-        let base = components?.path.hasSuffix("/") == true ? String(components!.path.dropLast()) : components?.path ?? ""
-        components?.path = base + "/Audio/\(sync.itemId)/main.m3u8"
         var query = [
-            URLQueryItem(name: "AudioCodec", value: "aac"),
-            URLQueryItem(name: "TranscodingMaxAudioChannels", value: "2"),
-            URLQueryItem(name: "AudioBitRate", value: "192000"),
-            URLQueryItem(name: "SegmentContainer", value: "mp4"),
-            URLQueryItem(name: "BreakOnNonKeyFrames", value: "false"),
             URLQueryItem(name: "DeviceId", value: deviceID),
             URLQueryItem(name: "PlaySessionId", value: playSessionID),
             URLQueryItem(name: "ApiKey", value: api.accessToken),
@@ -237,11 +329,40 @@ final class PFPrivateListener: ObservableObject {
         if let source = sync.mediaSourceId {
             query.append(URLQueryItem(name: "MediaSourceId", value: source))
         }
-        if let audio = sync.audioStreamIndex {
-            query.append(URLQueryItem(name: "AudioStreamIndex", value: "\(audio)"))
+        switch streamChoice {
+        case .original:
+            // The file as it is on the server, nothing converted.
+            query.append(URLQueryItem(name: "static", value: "true"))
+            return api.url("/Videos/\(sync.itemId)/stream", query)
+        case .converted:
+            // The item's sound on its own as HLS (AAC stereo, MP4 pieces), the TV's audio track, made by the server.
+            query += [
+                URLQueryItem(name: "AudioCodec", value: "aac"),
+                URLQueryItem(name: "TranscodingMaxAudioChannels", value: "2"),
+                URLQueryItem(name: "AudioBitRate", value: "192000"),
+                URLQueryItem(name: "SegmentContainer", value: "mp4"),
+                URLQueryItem(name: "BreakOnNonKeyFrames", value: "false"),
+            ]
+            if let audio = sync.audioStreamIndex {
+                query.append(URLQueryItem(name: "AudioStreamIndex", value: "\(audio)"))
+            }
+            return api.url("/Audio/\(sync.itemId)/main.m3u8", query)
         }
-        components?.queryItems = query
-        return components?.url
+    }
+
+    /// mpv numbers a file's audio tracks 1, 2, 3… in file order; the TV names its track by the server's stream index.
+    private func mpvAudioTrack(_ sync: PFListenSync) async -> Int? {
+        guard let index = sync.audioStreamIndex else { return nil }
+        let result: PFListenItems? = try? await api.get("/Items", [
+            ("userId", api.userID), ("ids", sync.itemId), ("fields", "MediaSources,MediaStreams"),
+        ])
+        let sources = result?.items.first?.mediaSources ?? []
+        let source = sources.first { $0.id == sync.mediaSourceId } ?? sources.first
+        let audio = (source?.mediaStreams ?? [])
+            .filter { $0.type == "Audio" && !$0.isExternal }
+            .sorted { $0.index < $1.index }
+        guard let ordinal = audio.firstIndex(where: { $0.index == index }) else { return nil }
+        return ordinal + 1
     }
 
     /// Where the phone's player should be, in seconds, `ahead` seconds from now.
@@ -255,20 +376,21 @@ final class PFPrivateListener: ObservableObject {
                 milliseconds += max(0, serverNow - Double(sync.serverTimeMs)) * sync.rate
             }
         }
-        // Sound arrives late through the headphones: play that much ahead. The slider moves it further.
-        let outputLatency = AVAudioSession.sharedInstance().outputLatency
+        // Sound arrives late through the headphones: play that much ahead (unless the player already does).
+        // The slider moves it further.
+        let outputLatency = engine.needsOutputLatency ? AVAudioSession.sharedInstance().outputLatency : 0
         return milliseconds / 1000 + outputLatency - nudgeMs / 1000
     }
 
     private func correct() {
-        guard let sync = latest, !sync.stopped, let item = player.currentItem else { return }
-        if item.status == .failed {
-            state = .waiting("Couldn't load the TV's sound")
+        guard let sync = latest, !sync.stopped else { return }
+        if let failure = engine.failure {
+            state = .waiting(failure)
             return
         }
         // No word from the TV for a while: hold.
         if Date().timeIntervalSince(latestArrivedAt) > 5 {
-            player.pause()
+            engine.pause()
             state = .waiting("Waiting for the TV…")
             return
         }
@@ -280,43 +402,80 @@ final class PFPrivateListener: ObservableObject {
         if Date() < holdUntil, !sync.isPaused { return }
 
         let want = max(0, target(sync))
-        let have = player.currentTime().seconds
-        let gap = have.isFinite ? have - want : .infinity
+        let gap = engine.position.map { $0 - want } ?? .infinity
 
         if sync.isPaused {
-            if player.rate != 0 { player.pause() }
-            if abs(gap) > 0.3, item.status == .readyToPlay, Date().timeIntervalSince(lastSeekAt) > 1 {
+            if engine.rate != 0 { engine.pause() }
+            if abs(gap) > 0.3, engine.isReady, Date().timeIntervalSince(lastSeekAt) > 1 {
                 lastSeekAt = Date()
-                player.seek(to: CMTime(seconds: want, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                let engine = engine
+                Task { _ = await engine.seek(to: want) }
             }
+            lockedIn = false
             state = .playing
             return
         }
 
-        // Not started yet, stalled, or well out: line up afresh (not more than every 3 s).
-        if player.rate == 0 || abs(gap) > 0.75 {
-            if Date().timeIntervalSince(lastResyncAt) > 3 || player.rate == 0 {
-                resync()
-                return
-            }
+        if tvJumped {
+            tvJumped = false
+            lockedIn = false
         }
 
         // Glide the clock to its newest reading, 2 ms a tick at most.
         let clockStep = min(max(clockOffsetGoalMs - clockOffsetMs, -2), 2)
         clockOffsetMs += clockStep
 
+        let base = Float(sync.rate)
+
+        // Phone timing, lined up: leave it alone, like a normal video. Only a stall makes it line up again.
+        if timingChoice == .phone, lockedIn {
+            if engine.rate == 0 {
+                lockedIn = false
+                resync()
+                return
+            }
+            engine.setRate(base)
+            state = .playing
+            report(gap)
+            return
+        }
+
+        // Lining up on phone timing is stricter: anything over 0.1 s gets an exact restart, not a slow speed fix.
+        let restartGap = timingChoice == .phone ? 0.1 : 0.75
+        // Not started yet, stalled, or well out: line up afresh (not more than every 3 s).
+        if engine.rate == 0 || abs(gap) > restartGap {
+            if Date().timeIntervalSince(lastResyncAt) > 3 || engine.rate == 0 {
+                resync()
+                return
+            }
+        }
+
         // Judge drift on the middle of the last second's readings, so one odd reading can't set off a fix.
         recentGaps.append(gap)
         if recentGaps.count > 4 { recentGaps.removeFirst(recentGaps.count - 4) }
         let drift = recentGaps.sorted()[recentGaps.count / 2]
 
+        // Phone timing: lined up once within 15 ms (or after 8 s of trying); from then on, hands off.
+        if timingChoice == .phone {
+            let settled = recentGaps.count >= 4 && abs(drift) < 0.015 && !correcting
+            if settled || Date().timeIntervalSince(lineUpSince) > 8 {
+                lockedIn = true
+                lockedAt = Date()
+                correcting = false
+                engine.setRate(base)
+                state = .playing
+                report(drift)
+                return
+            }
+        }
+
         // Over 25 ms out: play a little faster or slower (0.5% steps, at most 2%) until within 8 ms or past it.
-        let base = Float(sync.rate)
         var rate = base
+        let playing = engine.rate
         if !correcting, abs(drift) > 0.025 {
             correcting = true
             speedFixes += 1
-        } else if correcting, abs(drift) < 0.008 || (drift > 0) != (player.rate < base) && player.rate != base {
+        } else if correcting, abs(drift) < 0.008 || (drift > 0) != (playing < base) && playing != base {
             correcting = false
         }
         if correcting {
@@ -324,9 +483,7 @@ final class PFPrivateListener: ObservableObject {
             let nudge = step == 0 ? (drift > 0 ? -0.005 : 0.005) : step
             rate = base * Float(1 + nudge)
         }
-        if player.rate != rate {
-            player.rate = rate
-        }
+        engine.setRate(rate)
         state = .playing
         report(drift)
     }
@@ -334,73 +491,81 @@ final class PFPrivateListener: ObservableObject {
     private func report(_ drift: Double) {
         guard Date().timeIntervalSince(lastDiagnosticsAt) >= 1 else { return }
         lastDiagnosticsAt = Date()
-        diagnostics = String(format: "%+.0f ms · %d speed fixes · %d restarts", drift * 1000, speedFixes, restarts)
+        let off = String(format: "%+.0f ms", drift * 1000)
+        switch timingChoice {
+        case .tv:
+            diagnostics = "\(off) · \(speedFixes) speed fixes · \(restarts) restarts"
+        case .phone:
+            if lockedIn {
+                let seconds = Int(Date().timeIntervalSince(lockedAt))
+                let running = seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
+                diagnostics = "\(off) · free-running \(running) · \(restarts) restarts"
+            } else {
+                diagnostics = "\(off) · lining up · \(restarts) restarts"
+            }
+        }
     }
 
     /// Pause, load a moment ahead of the TV, then start exactly when the TV gets there.
     private func resync() {
-        guard !resyncing, let item = player.currentItem else { return }
+        guard !resyncing else { return }
         resyncing = true
         correcting = false
         recentGaps = []
         restarts += 1
         resyncGeneration += 1
         let generation = resyncGeneration
-        player.pause()
+        engine.pause()
         state = .starting
+        let engine = engine
         Task { [weak self] in
-            await self?.runResync(item: item, generation: generation)
+            await self?.runResync(engine: engine, generation: generation)
         }
     }
 
-    private func runResync(item: AVPlayerItem, generation: Int) async {
+    private func runResync(engine: any PFListenEngine, generation: Int) async {
         defer {
             if generation == resyncGeneration {
                 resyncing = false
                 lastResyncAt = Date()
+                lineUpSince = Date()
             }
         }
         // Wait for the stream to open (up to 15 s).
         var tries = 0
-        while item.status == .unknown || player.status == .unknown, tries < 60 {
+        while !engine.isReady, engine.failure == nil, tries < 60 {
             try? await Task.sleep(for: .milliseconds(250))
             guard generation == resyncGeneration else { return }
             tries += 1
         }
-        if item.status == .failed || player.status == .failed {
-            state = .waiting("Couldn't load the TV's sound")
+        if let failure = engine.failure {
+            state = .waiting(failure)
             return
         }
-        guard item.status == .readyToPlay, player.status == .readyToPlay,
-              let sync = latest, !sync.stopped, !sync.isPaused else { return }
+        guard engine.isReady, let sync = latest, !sync.stopped, !sync.isPaused else { return }
 
         // Loading takes a moment: aim a second ahead so the phone waits for the TV, not the other way round.
         let lead = 1.0
         let start = max(0, target(sync, ahead: lead))
         lastSeekAt = Date()
-        let seeked = await player.seek(
-            to: CMTime(seconds: start, preferredTimescale: 600),
-            toleranceBefore: .zero,
-            toleranceAfter: .zero
-        )
-        guard seeked, generation == resyncGeneration, player.currentItem === item else { return }
-        _ = await player.preroll(atRate: Float(sync.rate))
-        guard generation == resyncGeneration, player.currentItem === item, let now = latest, !now.isPaused else { return }
+        let seeked = await engine.seek(to: start)
+        guard seeked, generation == resyncGeneration, self.engine === engine else { return }
+        await engine.preroll(rate: Float(sync.rate))
+        guard generation == resyncGeneration, self.engine === engine, let now = latest, !now.isPaused else { return }
 
         // How long until the TV reaches the loaded spot. Too late already: start from where the TV is now.
         let wait = (start - target(now)) / now.rate
-        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
         started = true
         if wait > 0.02 {
-            let hostStart = CMTimeAdd(hostNow, CMTime(seconds: wait, preferredTimescale: 1_000_000_000))
-            player.setRate(Float(now.rate), time: .invalid, atHostTime: hostStart)
             holdUntil = Date().addingTimeInterval(wait + 0.3)
+            await engine.start(rate: Float(now.rate), after: wait)
         } else {
-            let soon = 0.1
-            let hostStart = CMTimeAdd(hostNow, CMTime(seconds: soon, preferredTimescale: 1_000_000_000))
-            let at = CMTime(seconds: max(0, target(now, ahead: soon)), preferredTimescale: 600)
-            player.setRate(Float(now.rate), time: at, atHostTime: hostStart)
-            holdUntil = Date().addingTimeInterval(soon + 0.3)
+            holdUntil = Date().addingTimeInterval(1.0)
+            await engine.startFromTarget(rate: Float(now.rate)) { [weak self] ahead in
+                guard let self, let sync = self.latest else { return 0 }
+                return max(0, self.target(sync, ahead: ahead))
+            }
+            holdUntil = max(holdUntil, Date().addingTimeInterval(0.3))
         }
     }
 
@@ -410,5 +575,49 @@ final class PFPrivateListener: ObservableObject {
         guard now != output else { return }
         output = now
         nudgeMs = Self.savedNudge(now)
+    }
+}
+
+/// Just enough of /Items to find the TV's audio track in the original file.
+private struct PFListenItems: Decodable, Sendable {
+
+    struct Stream: Decodable, Sendable {
+        var index = -1
+        var type = ""
+        var isExternal = false
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: PFCodingKey.self)
+            index = values.pfValue("Index") ?? -1
+            type = values.pfValue("Type") ?? ""
+            isExternal = values.pfValue("IsExternal") ?? false
+        }
+    }
+
+    struct Source: Decodable, Sendable {
+        var id: String?
+        var mediaStreams: [Stream] = []
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: PFCodingKey.self)
+            id = values.pfValue("Id")
+            mediaStreams = values.pfValue("MediaStreams") ?? []
+        }
+    }
+
+    struct Item: Decodable, Sendable {
+        var mediaSources: [Source] = []
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: PFCodingKey.self)
+            mediaSources = values.pfValue("MediaSources") ?? []
+        }
+    }
+
+    var items: [Item] = []
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: PFCodingKey.self)
+        items = values.pfValue("Items") ?? []
     }
 }

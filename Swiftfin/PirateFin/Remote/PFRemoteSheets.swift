@@ -372,6 +372,34 @@ struct PFRemoteListening: View {
     let close: () -> Void
 
     var body: some View {
+        VStack(spacing: 12) {
+            ScrollView {
+                content
+            }
+            .scrollBounceBehavior(.basedOnSize)
+
+            Button {
+                model.stopListening()
+                close()
+            } label: {
+                Text("Stop listening")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(PFColor.raised, in: Capsule())
+            }
+            .buttonStyle(PFPressStyle())
+            .disabled(model.listener == nil)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PFColor.surface)
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+    }
+
+    private var content: some View {
         VStack(spacing: 18) {
             Image(systemName: "headphones")
                 .font(.system(size: 30))
@@ -395,29 +423,9 @@ struct PFRemoteListening: View {
 
             if let listener = model.listener {
                 PFNudgeControl(listener: listener)
+                PFListenTestSettings(listener: listener)
             }
-
-            Spacer(minLength: 0)
-
-            Button {
-                model.stopListening()
-                close()
-            } label: {
-                Text("Stop listening")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(PFColor.raised, in: Capsule())
-            }
-            .buttonStyle(PFPressStyle())
-            .disabled(model.listener == nil)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 24)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PFColor.surface)
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
     }
 
     private var listenersCard: some View {
@@ -462,6 +470,88 @@ private struct PFListenerStatus: View {
         .multilineTextAlignment(.center)
     }
 }
+
+/// Test settings, to find where glitches come from one difference at a time: the player, the stream, the timing.
+private struct PFListenTestSettings: View {
+
+    @ObservedObject
+    var listener: PFPrivateListener
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Test settings")
+                .font(.footnote.weight(.semibold))
+
+            row("Player", selection: $listener.playerChoice, PFListenSettings.Player.allCases)
+            row("Stream", selection: $listener.streamChoice, PFListenSettings.Stream.allCases)
+            row("Timing", selection: $listener.timingChoice, PFListenSettings.Timing.allCases)
+
+            Text(note)
+                .font(.caption2)
+                .foregroundStyle(PFColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                listener.resyncNow()
+            } label: {
+                Label("Re-sync now", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(PFColor.surface, in: Capsule())
+            }
+            .buttonStyle(PFPressStyle())
+        }
+        .padding(14)
+        .background(PFColor.raised, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var note: String {
+        var lines: [String] = []
+        switch listener.streamChoice {
+        case .converted:
+            lines.append("Converted: the server makes stereo AAC for the phone.")
+        case .original:
+            lines.append("Original: the whole file, picture included, is downloaded and the picture thrown away (more Wi-Fi).")
+            if listener.playerChoice == .avPlayer {
+                lines.append("AVPlayer can't open MKV files and always plays the file's default audio track: use mpv for those.")
+            }
+        }
+        switch listener.timingChoice {
+        case .tv:
+            lines.append("Follow TV: keeps adjusting speed and restarting to stay with the TV.")
+        case .phone:
+            lines.append("Phone: lines up once, then runs on its own with no fixes. Changes start it again.")
+        }
+        return lines.joined(separator: " ")
+    }
+
+    private func row<Choice: Identifiable & Hashable>(
+        _ title: String,
+        selection: Binding<Choice>,
+        _ choices: [Choice]
+    ) -> some View where Choice: PFListenChoice {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(PFColor.muted)
+                .frame(width: 52, alignment: .leading)
+            Picker(title, selection: selection) {
+                ForEach(choices) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
+protocol PFListenChoice {
+    var title: String { get }
+}
+
+extension PFListenSettings.Player: PFListenChoice {}
+extension PFListenSettings.Stream: PFListenChoice {}
+extension PFListenSettings.Timing: PFListenChoice {}
 
 /// Moves the phone's sound earlier or later, up to half a second either way.
 private struct PFNudgeControl: View {
