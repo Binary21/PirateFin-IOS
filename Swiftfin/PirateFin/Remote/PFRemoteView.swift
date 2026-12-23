@@ -319,6 +319,8 @@ enum PFRemoteFormat {
         if item.isEpisode {
             if !item.episodeNumber.isEmpty { parts.append(item.episodeNumber) }
             parts.append(item.name)
+        } else if item.isYouTube {
+            parts.append(item.seriesName ?? "YouTube")
         } else if let year = item.productionYear {
             parts.append(String(year))
         }

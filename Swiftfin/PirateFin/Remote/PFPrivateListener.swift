@@ -237,7 +237,7 @@ final class PFPrivateListener: ObservableObject {
             state = .waiting("Nothing is playing on the TV")
             return
         }
-        let key = "\(sync.itemId)|\(sync.mediaSourceId ?? "")|\(sync.audioStreamIndex ?? -1)"
+        let key = "\(sync.itemId)|\(sync.mediaSourceId ?? "")|\(sync.audioStreamIndex ?? -1)|\(sync.streamUrl ?? "")"
         if key != loadedKey {
             load(sync, key: key)
         }
@@ -321,6 +321,15 @@ final class PFPrivateListener: ObservableObject {
     }
 
     private func audioURL(_ sync: PFListenSync) -> URL? {
+        if let stream = sync.streamUrl, !stream.isEmpty {
+            // A YouTube video: the TV's own stream (a second one would stop the TV's: one per profile). listen.m3u8
+            // is its sound alone when YouTube keeps it apart, else the whole stream; a downloaded video is its file.
+            var path = "/" + String(stream.drop(while: { $0 == "/" }))
+            if path.hasSuffix("/index.m3u8") {
+                path = String(path.dropLast("index.m3u8".count)) + "listen.m3u8"
+            }
+            return api.url(path, [])
+        }
         var query = [
             URLQueryItem(name: "DeviceId", value: deviceID),
             URLQueryItem(name: "PlaySessionId", value: playSessionID),

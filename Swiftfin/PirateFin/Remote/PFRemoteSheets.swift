@@ -199,7 +199,9 @@ struct PFRemotePlayback: View {
                 header(item)
                 scrubber(item)
                 buttons
-                tracks
+                if model.session?.isYouTube != true {
+                    tracks
+                }
                 bottom
             } else {
                 Spacer()
@@ -227,7 +229,11 @@ struct PFRemotePlayback: View {
                 Text(item.isEpisode ? (item.seriesName ?? item.name) : item.name)
                     .font(.headline)
                     .lineLimit(1)
-                Text(item.isEpisode ? [item.episodeNumber, item.name].filter { !$0.isEmpty }.joined(separator: " · ") : item.productionYear.map(String.init) ?? "")
+                Text(
+                    item.isEpisode ? [item.episodeNumber, item.name].filter { !$0.isEmpty }.joined(separator: " · ")
+                        : item.isYouTube ? (item.seriesName ?? "YouTube")
+                        : item.productionYear.map(String.init) ?? ""
+                )
                     .font(.footnote)
                     .foregroundStyle(PFColor.muted)
                     .lineLimit(1)
@@ -273,6 +279,8 @@ struct PFRemotePlayback: View {
     private var buttons: some View {
         HStack(spacing: 14) {
             icon("backward.end.fill", "Previous episode", size: 20) { model.playstate("PreviousTrack") }
+                .disabled(model.session?.isYouTube == true)
+                .opacity(model.session?.isYouTube == true ? 0.35 : 1)
             icon("gobackward.10", "Back 10 seconds", size: 24) { model.jump(-10) }
             Button {
                 model.playstate("PlayPause")
@@ -287,6 +295,8 @@ struct PFRemotePlayback: View {
             .accessibilityLabel(model.session?.isPaused == true ? "Play" : "Pause")
             icon("goforward.10", "Forward 10 seconds", size: 24) { model.jump(10) }
             icon("forward.end.fill", "Next episode", size: 20) { model.playstate("NextTrack") }
+                .disabled(model.session?.isYouTube == true)
+                .opacity(model.session?.isYouTube == true ? 0.35 : 1)
         }
     }
 

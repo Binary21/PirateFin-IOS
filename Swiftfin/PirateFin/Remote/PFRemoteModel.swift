@@ -105,7 +105,13 @@ final class PFRemoteModel: ObservableObject {
                 query: [("deviceId", selected.deviceId)]
             )).value
             // A device can have more than one session (an older one left over): take the one playing.
-            session = sessions?.first { $0.nowPlaying != nil } ?? sessions?.first
+            let jellyfin = sessions?.first { $0.nowPlaying != nil } ?? sessions?.first
+            if jellyfin?.nowPlaying == nil, let youTube = selected.nowPlaying, youTube.kind == "YouTube" {
+                // A YouTube video: not a Jellyfin item, so the TV reports it to the server itself.
+                session = PFRemoteSession(youTube: youTube, sessionID: jellyfin?.id ?? selected.sessionId)
+            } else {
+                session = jellyfin
+            }
             sessionReadAt = Date()
         } else {
             session = nil

@@ -13,6 +13,8 @@ struct PFRemoteTV: Decodable, Hashable, Identifiable, Sendable {
     var name = ""
     var kind = ""
     var listeners = 0
+    /// What the TV plays in its own player rather than as a Jellyfin item (a YouTube video), as of the listing.
+    var nowPlaying: PFRemoteNowPlaying?
 
     var id: String { deviceId }
 
@@ -28,6 +30,35 @@ struct PFRemoteTV: Decodable, Hashable, Identifiable, Sendable {
         name = values.pfValue("Name") ?? ""
         kind = values.pfValue("Kind") ?? ""
         listeners = values.pfValue("Listeners") ?? 0
+        nowPlaying = values.pfValue("NowPlaying")
+    }
+}
+
+/// A YouTube video playing on the TV (the server's RemoteNowPlaying). YouTube videos aren't Jellyfin items, so the
+/// TV's Jellyfin session doesn't show them; the TV tells the server instead.
+struct PFRemoteNowPlaying: Decodable, Hashable, Sendable {
+
+    var kind = ""
+    var videoId = ""
+    var title = ""
+    var channel: String?
+    var imageUrl: String?
+    var runTimeTicks: Int64 = 0
+    var positionTicks: Int64 = 0
+    var isPaused = false
+    var streamUrl: String?
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: PFCodingKey.self)
+        kind = values.pfValue("Kind") ?? ""
+        videoId = values.pfValue("VideoId") ?? ""
+        title = values.pfValue("Title") ?? ""
+        channel = values.pfValue("Channel")
+        imageUrl = values.pfValue("ImageUrl")
+        runTimeTicks = values.pfValue("RunTimeTicks") ?? 0
+        positionTicks = values.pfValue("PositionTicks") ?? 0
+        isPaused = values.pfValue("IsPaused") ?? false
+        streamUrl = values.pfValue("StreamUrl")
     }
 }
 
@@ -73,6 +104,16 @@ struct PFRemoteSession: Decodable, Sendable {
             mediaSourceId = state.mediaSourceId
         }
     }
+
+    /// A YouTube video on the TV, shown as a session: no tracks, no previous or next.
+    init(youTube: PFRemoteNowPlaying, sessionID: String) {
+        id = sessionID
+        nowPlaying = PFItem(youTube: youTube)
+        positionTicks = youTube.positionTicks
+        isPaused = youTube.isPaused
+    }
+
+    var isYouTube: Bool { nowPlaying?.isYouTube == true }
 
     var audioStreams: [PFMediaStream] { streams.filter { $0.type == "Audio" } }
     var subtitleStreams: [PFMediaStream] { streams.filter { $0.type == "Subtitle" } }
@@ -154,6 +195,9 @@ struct PFListenSync: Decodable, Sendable {
     var rate = 1.0
     var stopped = false
     var serverTimeMs: Int64 = 0
+    /// A YouTube video: the stream the TV plays (relative to the server); `itemId` is then empty.
+    var videoId: String?
+    var streamUrl: String?
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PFCodingKey.self)
@@ -166,6 +210,8 @@ struct PFListenSync: Decodable, Sendable {
         rate = values.pfValue("Rate") ?? 1
         stopped = values.pfValue("Stopped") ?? false
         serverTimeMs = values.pfValue("ServerTimeMs") ?? 0
+        videoId = values.pfValue("VideoId")
+        streamUrl = values.pfValue("StreamUrl")
     }
 }
 
@@ -194,4 +240,23 @@ enum PFRemoteKey: String, Sendable {
     case volumeDown = "VolumeDown"
     case toggleMute = "ToggleMute"
     case skipIntro = "SkipIntro"
+}
+
+extension PFItem {
+
+    /// A YouTube video playing on the TV, as an item for the now-playing strip and controls (the channel stands where
+    /// a series name would).
+    init(youTube: PFRemoteNowPlaying) {
+        id = youTube.videoId
+        name = youTube.title
+        type = PFItem.youTubeType
+        seriesName = youTube.channel
+        runTimeTicks = youTube.runTimeTicks > 0 ? youTube.runTimeTicks : nil
+        backupImageUrl = youTube.imageUrl
+        isInternet = true
+    }
+
+    static let youTubeType = "PirateFinYouTubeVideo"
+
+    var isYouTube: Bool { type == PFItem.youTubeType }
 }
