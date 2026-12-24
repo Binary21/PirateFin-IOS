@@ -1,7 +1,7 @@
 //
 // PirateFin for iOS. The Search tab (mockup S2, port of Google TV's SearchModel): one grid of posters. Nothing typed
 // shows suggestions; typing searches the library as you go and, once you pause, Deep Search looks online (Trakt /
-// AniList / YTS). Online results not in the library yet go on top with a red NEW badge; opening one adds it to
+// AniList / YTS). Online results not in the library yet go after the library's, with a red NEW badge; opening one adds it to
 // PirateFin and starts its search. Shows, anime and movies only; Hentai is never shown; kids get no Deep Search.
 //
 
@@ -173,7 +173,7 @@ final class PFSearchModel: ObservableObject {
         }
     }
 
-    /// The grid: Deep Search results first (best match first), then the library's.
+    /// The grid: the library's results first, then Deep Search's after them (each best match first).
     var entries: [PFSearchEntry] {
         let items = (libraryItems ?? []).filter { !pfIsHidden($0.genres) }
         let ids = Set(items.map(\.id))
@@ -189,7 +189,7 @@ final class PFSearchModel: ObservableObject {
         let sortedItems = term.isEmpty ? items : items.enumerated().sorted {
             (pfMatchScore($0.element.name, term), $0.offset) < (pfMatchScore($1.element.name, term), $1.offset)
         }.map(\.element)
-        return sortedDeep.map(PFSearchEntry.deep) + sortedItems.map(PFSearchEntry.library)
+        return sortedItems.map(PFSearchEntry.library) + sortedDeep.map(PFSearchEntry.deep)
     }
 
     /// The item id to open: a library item's own, or the online result once it's added.
